@@ -106,19 +106,20 @@ static const wchar_t* g_monoName = L"Consolas";
 static Metrics MakeMetrics(bool compact) {
     Metrics m{};
     if (!compact) {
-        m.pad = 28; m.gap = 20; m.rightW = 340; m.rowGap = 26; m.lblGap = 7;
-        m.cardAh = 230; m.cardCh = 322;   // 下面 CardHeights() 会按实测行高覆盖
-        m.fieldH = 34; m.innerPad = 20;
-        m.btnBig = 40; m.btnMid = 36; m.btnSmall = 32;
-        m.fH1 = 26; m.fH2 = 15; m.fBody = 13; m.fSmall = 12; m.fBtn = 13;
-        m.fMono = 12; m.fMonoSm = 11;
+        m.pad = 28; m.gap = 20; m.rightW = 360; m.rowGap = 28; m.lblGap = 8;
+        m.cardAh = 250; m.cardCh = 340;   // 下面 CardHeights() 会按实测行高覆盖
+        m.fieldH = 38; m.innerPad = 20;
+        m.btnBig = 44; m.btnMid = 38; m.btnSmall = 34;
+        // 字号整体上调一档：之前 13/12 在 34px 框里只剩 1/3 高度，看着"框大字小"。
+        m.fH1 = 28; m.fH2 = 17; m.fBody = 15; m.fSmall = 13; m.fBtn = 15;
+        m.fMono = 14; m.fMonoSm = 12;
     } else {
-        m.pad = 18; m.gap = 12; m.rightW = 300; m.rowGap = 18; m.lblGap = 5;
-        m.cardAh = 200; m.cardCh = 276;
-        m.fieldH = 30; m.innerPad = 14;
-        m.btnBig = 34; m.btnMid = 30; m.btnSmall = 28;
-        m.fH1 = 22; m.fH2 = 14; m.fBody = 12; m.fSmall = 11; m.fBtn = 12;
-        m.fMono = 11; m.fMonoSm = 10;
+        m.pad = 20; m.gap = 14; m.rightW = 320; m.rowGap = 20; m.lblGap = 6;
+        m.cardAh = 216; m.cardCh = 292;
+        m.fieldH = 34; m.innerPad = 15;
+        m.btnBig = 38; m.btnMid = 33; m.btnSmall = 30;
+        m.fH1 = 24; m.fH2 = 16; m.fBody = 14; m.fSmall = 12; m.fBtn = 14;
+        m.fMono = 13; m.fMonoSm = 11;
     }
     // 右栏需要的高度 = 标题 44 + 卡C + gap + 卡D（控件合计 + 状态行）
     const int cardDNeed = 44 + m.btnBig + 10 + m.btnMid + 10 + m.btnSmall + 10 + m.btnSmall + 12 + 24 + 30;
@@ -294,7 +295,8 @@ enum FieldId { F_PDF = 1, F_OUT, F_SEED, F_BASE, F_MODEL, F_KEY, F_GCHAR, F_NONE
 enum BtnId {
     B_PICK_PDF = 101, B_PICK_OUT, B_EYE, B_START, B_OPEN, B_STOP, B_SKIP,
     // 手写体页
-    B_GO_GLYPHS, B_G_PICK, B_G_CUT, B_G_RESTORE, B_G_BACK, B_G_REFRESH
+    B_GO_GLYPHS, B_G_PICK, B_G_CUT, B_G_RESTORE, B_G_BACK, B_G_REFRESH,
+    B_ZOOM
 };
 
 struct Field {
@@ -521,6 +523,10 @@ static wstring LoadKey() {
     return key;
 }
 
+static void CycleZoom();                       // 界面缩放：几何与字号一起变
+static void LoadZoomFromDisk();
+static void SaveZoomToDisk();
+
 static Field* FindField(FieldId id) {
     for (auto& f : g_fields) if (f.id == id) return &f;
     return nullptr;
@@ -567,9 +573,17 @@ static void LoadConfig() {
 static const int DESIGN_W = 1180, DESIGN_H = 800;
 static int g_W = 1180, g_H = 800;   // 客户区物理像素
 static int g_dpi = 96;              // 当前显示器有效 DPI（96 = 100%，192 = 200%）
+// 用户界面缩放（1.0 = 100%）。几何与字号**共用同一个倍数**，所以不会出现
+// "框放大了字没动"这种脱钩；想整体放大界面就改这个数，两者一起走。
+static double g_zoom = 1.0;
+
+static inline double UiScale() { return (g_dpi / 96.0) * g_zoom; }
+// 窗口被拖得很宽时，内容区不跟着无限变宽（否则就是"框越来越宽、字还是那么大"）。
+// 超过上限就居中留白，字与框的比例保持住。
+static int g_contentX = 0;
 
 // 逻辑 → 物理像素（四舍五入，保证边框落在整像素上不发虚）
-static inline int PX(double logical) { return (int)lround(logical * g_dpi / 96.0); }
+static inline int PX(double logical) { return (int)lround(logical * UiScale()); }
 
 static void AddField(FieldId id, const wstring& ph, bool pw) {
     Field f;
@@ -586,7 +600,7 @@ static void InitModels() {
     AddField(F_BASE, L"https://api.example.com/v1", false);
     AddField(F_MODEL, L"模型名，例如 gpt-4o-mini", false);
     AddField(F_KEY, L"sk-...", true);
-    AddField(F_GCHAR, L"留空=从文件名 (字).png 读取", false);
+    AddField(F_GCHAR, L"留空就用文件名", false);
     for (auto& f : g_fields) f.rect = MakeR(0, 0, 0, 0);
     if (Field* f = FindField(F_OUT)) { f->text = g_outdir; f->caret = (int)f->text.size(); }
     if (Field* f = FindField(F_BASE)) f->text = L"";
@@ -628,7 +642,7 @@ static void Layout() {
     const int W = g_W, H = g_H;
     // 窗口尺寸变了但 DPI 没变时，也可能需要换版式（例如用户把窗口拖得很小）
     {
-        const double s = g_dpi / 96.0;
+        const double s = UiScale();
         const bool wantCompact = (W < (int)(MakeMetrics(false).needW * s + 0.5)) ||
                                  (H < (int)(MakeMetrics(false).needH * s + 0.5));
         if (wantCompact != g_uiCompact) {
@@ -638,7 +652,12 @@ static void Layout() {
         }
     }
 
+    // 两页共用：右上角缩放胶囊
+    if (Button* zb = FindButton(B_ZOOM))
+        zb->rect = MakeR(W - PX(M.pad) - PX(200), PX(M.pad) + PX(2), PX(200), PX(30));
+
     if (g_page == 1) {
+        g_contentX = 0;
         const int pad = PX(M.pad), gap = PX(M.gap);
         const int top = pad + PX(92);
         const int g1h = PX(M.cardAh - 34);
@@ -659,8 +678,13 @@ static void Layout() {
     }
 
     const int pad = PX(M.pad), gap = PX(M.gap), rightW = PX(M.rightW);
-    const int leftW = W - pad * 2 - rightW - gap;
-    const int x0 = pad, x1 = pad + leftW + gap;
+    // 内容区最大宽度：超宽窗口居中留白，避免左卡被拉成一条又宽又空的长条
+    int contentW = W;
+    const int maxContent = PX(1440);
+    if (contentW > maxContent) contentW = maxContent;
+    g_contentX = (W - contentW) / 2;
+    const int leftW = contentW - pad * 2 - rightW - gap;
+    const int x0 = g_contentX + pad, x1 = x0 + leftW + gap;
     const int top = pad + PX(92);
 
     const int fieldH = PX(M.fieldH), btnW = PX(82), innerPad = PX(M.innerPad);
@@ -821,28 +845,30 @@ static void Paint(HDC hdc, int physW, int physH) {
 
     // ---- 页眉 ----
     const int hy = pad;
-    DrawEyebrow(g, L"FREE HOMEWORK · WINDOWS GUI", *f_mono_sm, kInk3, (float)pad, (float)(hy + PX(2)), (float)PX(1.6));
-    DrawText(g, L"作业自动作答", *f_h1, kInk, MakeR(pad - 1, hy + PX(16), PX(460), PX(38)),
+    const int lx = pad + g_contentX;          // 内容区左边（超宽窗口时居中）
+    DrawEyebrow(g, L"FREE HOMEWORK · WINDOWS GUI", *f_mono_sm, kInk3, (float)lx, (float)(hy + PX(2)), (float)PX(1.6));
+    DrawText(g, L"作业自动作答", *f_h1, kInk, MakeR(lx - 1, hy + PX(16), PX(460), PX(38)),
              StringAlignmentNear, StringAlignmentNear, false);
     DrawText(g, L"选一份有文本层的 PDF，脚本贴手写答案；模型只在写答案时调用一次。", *f_body, kInk3,
-             MakeR(pad, hy + PX(56), PX(620), TextHeight(g, *f_body)), StringAlignmentNear, StringAlignmentNear, false);
+             MakeR(lx, hy + PX(56), PX(620), TextHeight(g, *f_body)), StringAlignmentNear, StringAlignmentNear, false);
 
-    // 右上角：版本胶囊 + 当前 DPI（方便用户与排障确认）
+    // 右上角胶囊：显示"界面缩放"，点一下就整体放大/缩小（几何与字号用同一个倍数）。
     {
         wchar_t chipBuf[128];
-        _snwprintf(chipBuf, 128, L"v1.0.3 · x64 · %d%% (%d dpi)", (int)(g_dpi * 100.0 / 96.0 + 0.5), g_dpi);
+        _snwprintf(chipBuf, 128, L"界面 %d%% · v1.0.4", (int)(g_zoom * 100.0 + 0.5));
         wstring chip = chipBuf;
-        RectF m;
-        g.MeasureString(chip.c_str(), (INT)chip.size(), f_small, PointF(0, 0), &m);
-        const int cw = (int)m.Width + PX(26), chh = PX(26);
-        R cr = MakeR(W - pad - cw, hy + PX(4), cw, chh);
-        FillRound(g, cr, chh / 2.0f, Color(255, 22, 22, 26));
-        StrokeRound(g, cr, chh / 2.0f, kLine, 1.0f);
+        R cr = MakeR(W - g_contentX - pad - PX(200), hy + PX(2), PX(200), PX(30));
+        if (Button* zb = FindButton(B_ZOOM)) { cr = zb->rect; zb->hover = zb->hover; }
+        FillRound(g, cr, cr.h / 2.0f, Color(255, 22, 22, 26));
+        StrokeRound(g, cr, cr.h / 2.0f, kLine, 1.0f);
         DrawText(g, chip, *f_small, kInk2, cr, StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
-    const int leftW = W - pad * 2 - rightW - gap;
-    const int x0 = pad, x1 = pad + leftW + gap;
+    int contentW = W;
+    const int maxContent = PX(1440);
+    if (contentW > maxContent) contentW = maxContent;
+    const int leftW = contentW - pad * 2 - rightW - gap;
+    const int x0 = g_contentX + pad, x1 = x0 + leftW + gap;
     const int top = pad + PX(92);
     const int innerPad = PX(M.innerPad);
 
@@ -1198,7 +1224,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
     DrawEyebrow(g, L"GLYPH SHEET · 手写体", *f_mono_sm, kInk3, (float)pad, (float)(pad + PX(2)), (float)PX(1.6));
     DrawText(g, L"手写体 / 字形素材", *f_h1, kInk, MakeR(pad - 1, pad + PX(16), PX(520), PX(38)),
              StringAlignmentNear, StringAlignmentNear, false);
-    DrawText(g, L"字符身份只认文件名 (字).png —— 括号里那一个字就是字形；逐块像素校验，不合格会列出并保留原默认。",
+    DrawText(g, L"字符身份只取自文件名：E.png / 7.png / 拆.png 都行；逐块像素校验，不合格会列出。",
              *f_body, kInk3, MakeR(pad, pad + PX(56), PX(760), PX(22)), StringAlignmentNear, StringAlignmentNear, false);
 
     R card1 = MakeR(pad, top, W - pad * 2, g1h);
@@ -1260,7 +1286,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
             g.DrawLine(&pen, (REAL)cx, (REAL)(fr.y + PX(8)), (REAL)cx, (REAL)(fr.y + fr.h - PX(8)));
         }
     }
-    DrawText(g, L"身份只认文件名 (字).png；此处填写则覆盖文件名", *f_mono_sm, Color(255, 110, 110, 118),
+    DrawText(g, L"填了就用它，留空就用文件名", *f_mono_sm, Color(255, 110, 110, 118),
              MakeR(card1.x + PX(246), card1.y + PX(148), card1.w - PX(280), PX(18)),
              StringAlignmentNear, StringAlignmentCenter);
 
@@ -1803,6 +1829,9 @@ static void HandleClick(int x, int y) {
                     g_skip_llm = !g_skip_llm;
                     SetStatus(g_skip_llm ? L"将复用 PDF 同目录的 answer.json，不调模型" : L"就绪");
                     break;
+                case B_ZOOM:
+                    CycleZoom();
+                    break;
             }
             InvalidateRect(g_hwnd, nullptr, FALSE);
             return;
@@ -1882,9 +1911,9 @@ static void LoadFonts() {
 
     // 关键：字号 = 逻辑字号 × 当前 DPI / 96，直接得到物理像素高，
     // 不做任何后置缩放 —— 这是"清晰"的根本。
-    const double s = g_dpi / 96.0;
+    const double s = UiScale();          // 与 PX() 同一个数：几何和字号不可能脱钩
     // 字号必须落到**整像素**：ClearTypeGridFit 在非整数像素尺寸下会启用亚像素定位，
-    // 字形边缘被摊到 2~3 像素上，看起来就是"糊"（这是本轮实测定位到的真因之一）。
+    // 字形边缘被摊到 2~3 像素上，看起来就是"糊"。
     auto px = [&](double logical) { return (float)std::max(8.0, std::round(logical * s)); };
 
     delete f_h1; delete f_h2; delete f_body; delete f_small; delete f_mono; delete f_mono_sm; delete f_btn;
@@ -1952,7 +1981,7 @@ static bool g_dpiForced = false;   // --dpi 覆盖时不跟随监视器   // --s
 // 选版式：能装下标准版就用标准版，否则退紧凑版；两个都装不下就保持紧凑并允许超出屏幕
 // （宁可窗口比屏幕大、能拖动看全，也不把卡片压到互相重叠或裁字）。
 static void SelectMetrics(int availW, int availH) {
-    const double s = g_dpi / 96.0;
+    const double s = UiScale();
     Metrics stay = MakeMetrics(false);
     if (availW <= 0 || availH <= 0) {                  // 没有屏幕信息：用标准版
         g_uiCompact = false;
@@ -1970,7 +1999,7 @@ static void SelectMetrics(int availW, int availH) {
 
 static void ComputeInitialSize(int availW, int availH, int* outW, int* outH) {
     SelectMetrics(availW, availH);
-    const double s = g_dpi / 96.0;
+    const double s = UiScale();
     int w = PX(M.needW), h = PX(M.needH);
     // 只在不牺牲最小可读尺寸的前提下留边距
     const int maxW = availW - PX(32), maxH = availH - PX(64);
@@ -1979,6 +2008,94 @@ static void ComputeInitialSize(int availW, int availH, int* outW, int* outH) {
     (void)s;
     *outW = w;
     *outH = h;
+}
+
+// ---------------------------------------------------------------- 界面缩放
+// 为什么要这个：DPI 只会跟着显示器走，用户想把界面放大时没有别的开关。
+// 这里让几何(PX)和字号(LoadFonts 的 px)共用 UiScale()，点一下整体等比放大。
+static double ParseDoubleW(const wstring& s) {
+    double v = 0.0, frac = 1.0;
+    bool dot = false;
+    for (wchar_t c : s) {
+        if (c >= L'0' && c <= L'9') {
+            if (!dot) v = v * 10 + (c - L'0');
+            else { frac *= 10.0; v += (c - L'0') / frac; }
+        } else if (c == L'.') {
+            dot = true;
+        } else if (c == L' ') {
+            continue;
+        } else {
+            break;
+        }
+    }
+    return v;
+}
+
+static void SaveZoomToDisk() {
+    EnsureDir(g_datadir);
+    wchar_t buf[64];
+    _snwprintf(buf, 64, L"{ \"ui_zoom\": %.2f }\n", g_zoom);
+    WriteFileW(Join(g_datadir, L"ui.json"), WtoU8(buf));
+}
+
+static void LoadZoomFromDisk() {
+    wstring body = ReadFileW(Join(g_datadir, L"ui.json"));
+    if (body.empty()) return;
+    wstring z = JsonGet(body, L"ui_zoom");
+    if (z.empty()) return;
+    const double v = ParseDoubleW(z);
+    if (v >= 0.75 && v <= 3.0) g_zoom = v;
+}
+
+// 换缩放后：重建字体 → 重算窗口尺寸（needW/needH 随缩放变）→ 重排 → 重画
+static void ApplyZoom() {
+    LoadFonts();
+    if (g_hwnd) {
+        RECT r{0, 0, PX(M.needW), PX(M.needH)};
+        AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        int ww = r.right - r.left, wh = r.bottom - r.top;
+        RECT cur{};
+        GetWindowRect(g_hwnd, &cur);
+        if (ww < (cur.right - cur.left)) ww = cur.right - cur.left;   // 只放大不缩小，别把窗口弹小
+        if (wh < (cur.bottom - cur.top)) wh = cur.bottom - cur.top;
+        SetWindowPos(g_hwnd, nullptr, 0, 0, ww, wh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        GetClientRect(g_hwnd, &cur);
+        g_W = cur.right; g_H = cur.bottom;
+    }
+    Layout();
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+// 给定缩放，连"紧凑版最小窗口"都放不进工作区吗？（放不进就别让人点，免得窗口比屏幕还大）
+static bool ZoomFitsScreen(double zoom) {
+    if (!g_hwnd) return true;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoW(mon, &mi)) return true;
+    const double keep = g_zoom;
+    g_zoom = zoom;
+    const Metrics cm = MakeMetrics(true);
+    const int w = PX(cm.needW), h = PX(cm.needH);
+    g_zoom = keep;
+    return w <= (mi.rcWork.right - mi.rcWork.left) && h <= (mi.rcWork.bottom - mi.rcWork.top);
+}
+
+static void CycleZoom() {
+    static const double steps[] = {1.0, 1.25, 1.5, 1.75, 2.0};
+    int idx = 0;
+    for (int i = 0; i < 5; ++i) if (g_zoom >= steps[i] - 0.001) idx = i;
+    double next = steps[(idx + 1) % 5];
+    if (!ZoomFitsScreen(next) && next > g_zoom) {
+        SetStatus(L"这块屏幕放不下更大的界面了（再大就超出屏幕），保持当前缩放", true);
+        return;
+    }
+    g_zoom = next;
+    SaveZoomToDisk();
+    ApplyZoom();
+    wchar_t msg[96];
+    _snwprintf(msg, 96, L"界面缩放 %d%%（字号与控件一起变）", (int)(g_zoom * 100.0 + 0.5));
+    SetStatus(msg);
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2354,6 +2471,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         ReleaseDC(nullptr, screen);
         if (g_dpi < 96) g_dpi = 96;
     }
+    LoadZoomFromDisk();          // 上次点的界面缩放（存 ui.json）先读回来，再建字体
     LoadFonts();
     InitModels();
 
@@ -2371,6 +2489,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     g_buttons.push_back({B_G_RESTORE, L"恢复内置默认", {}, false, false, false, false, false});
     g_buttons.push_back({B_G_REFRESH, L"刷新", {}, false, false, false, false, false});
     g_buttons.push_back({B_G_BACK, L"← 返回", {}, false, false, false, false, false});
+    // 右上角胶囊：点一下循环 100→125→150→175→200→100，整个界面（含字号）一起放大
+    g_buttons.push_back({B_ZOOM, L"", {}, false, false, false, false, false});
 
 
     LoadConfig();
@@ -2391,6 +2511,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     // 命令行覆盖（给多分辨率取证 / 排障用）：--dpi 144 --size 2560x1440
     {
         wstring cmd = lpCmdLine ? lpCmdLine : L"";
+        {
+            size_t kz = cmd.find(L"--zoom ");
+            if (kz != wstring::npos) {
+                wstring rest = cmd.substr(kz + 7);
+                double z = ParseDoubleW(rest);
+                if (z >= 0.75 && z <= 3.0) { g_zoom = z; }
+            }
+        }
         size_t k = cmd.find(L"--dpi ");
         if (k != wstring::npos) {
             int d = _wtoi(cmd.c_str() + k + 6);
@@ -2471,6 +2599,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             out2 += L"client=" + std::to_wstring(g_W) + L"x" + std::to_wstring(g_H) + L"\r\n";
             out2 += L"lbl_h=" + std::to_wstring(g_lblH) + L" body_h=" + std::to_wstring(g_bodyH) + L"\r\n";
             if (f_h1) out2 += L"font_h1_px=" + std::to_wstring((int)f_h1->GetSize()) + L"\r\n";
+            out2 += L"ui_zoom=" + std::to_wstring((int)(g_zoom * 100.0 + 0.5)) + L"%\r\n";
+            out2 += L"ui_scale=" + std::to_wstring((int)(UiScale() * 1000.0 + 0.5)) + L"/1000\r\n";
+            out2 += L"field_h_px=" + std::to_wstring(PX(M.fieldH)) + L"\r\n";
             if (f_body) out2 += L"font_body_px=" + std::to_wstring((int)f_body->GetSize()) + L"\r\n";
             if (f_mono_sm) out2 += L"font_mono_sm_px=" + std::to_wstring((int)f_mono_sm->GetSize()) + L"\r\n";
             write_text_file(fp, out2);
@@ -2587,9 +2718,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 if (h != INVALID_HANDLE_VALUE) {
                     char buf[256];
                     int n = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                                        "client=%dx%d dpi=%d scale=%d%% ok=%d clamped=%d\r\n",
-                                        g_W, g_H, g_dpi, (int)(g_dpi * 100.0 / 96.0 + 0.5), (int)ok,
-                                        (int)g_lastClamped);
+                                        "client=%dx%d dpi=%d scale=%d%% ok=%d clamped=%d zoom=%d%%\r\n",
+                                        g_W, g_H, g_dpi, (int)(UiScale() * 100.0 + 0.5), (int)ok,
+                                        (int)g_lastClamped, (int)(g_zoom * 100.0 + 0.5));
                     DWORD wrote = 0;
                     if (n > 0) WriteFile(h, buf, (DWORD)n, &wrote, nullptr);
                     CloseHandle(h);

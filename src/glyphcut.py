@@ -86,20 +86,41 @@ _BAD_CHARS = set(' \t\r\n/\\:*?"<>|_.')
 #   (7).png   →  字符「7」
 # 这是**唯一**的字符身份来源：不识别图片内容、不查字库、不做任何猜测。
 _FILENAME_RE = re.compile(r"^\((.)\)$")
+_INLINE_RE = re.compile(r"\(([^()])\)")
 
 
 def char_from_filename(path: str) -> str | None:
-    """从 `(X).png` 取字符 X。不符合规则返回 None（由调用方明确提示/跳过，绝不猜）。"""
-    import re as _re
+    """从文件名取字符。不符合规则返回 None（由调用方明确提示/跳过，绝不猜）。
+
+    接受三种写法，全部只是"读文件名"：
+      1) `E.png` / `7.png` / `中.png` / `拆.png`  —— 文件名本身就是一个字（最常用）
+      2) `(E).png` / `(拆).png`                  —— 括号里那一个字
+      3) `试卷(拆).png` / `IMG_001(7).png`       —— 文件名里带一对括号标注
+    其它（`scan_01.png`、`E-1.png`、多字文件名且无括号标注）一律返回 None，不去猜。
+    """
+    def ok(ch: str) -> str | None:
+        """非法字符（空格、斜杠、控制符…）返回 None，交给调用方列为不合规，而不是抛异常。"""
+        try:
+            return normalize_char(ch)
+        except GlyphCutError:
+            return None
+
     stem = os.path.splitext(os.path.basename(path))[0]
-    m = _re.match(r"^\((.)\)$", stem)
-    if not m:
-        return None
-    return normalize_char(m.group(1))
+    if len(stem) == 1:
+        return ok(stem)                      # ① 整个文件名就是那个字
+    m = _FILENAME_RE.match(stem)
+    if m:
+        return ok(m.group(1))                # ② 纯括号形式
+    m = _INLINE_RE.search(stem)
+    if m:
+        return ok(m.group(1))                # ③ 文件名里夹着一对括号标注
+    return None
 
 
 def filename_rule_hint() -> str:
-    return "文件名必须是 (字).png，例如 (拆).png / (G).png / (7).png —— 括号里那一个字就是字形身份"
+    return ("文件名就是字符：直接叫 E.png / 7.png / 拆.png 即可"
+            "（也可以写成 (E).png 或 试卷(拆).png）；"
+            "多字文件名且没有括号标注的会被跳过")
 
 
 def normalize_char(name: str) -> str:
