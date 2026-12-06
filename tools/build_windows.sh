@@ -102,6 +102,9 @@ for f in config.local.json config.json .env answer.json layout.json; do
   rm -f "$DIST/app/$f"
 done
 
+# 多分辨率取证脚本放到包根，双击就能生成 dpi-shots/
+cp -f tools/make_dpi_shots.bat "$DIST/生成多分辨率截图.bat"
+
 # ---------------------------------------------------------------- 4. 字体
 log "4/6 打包界面字体（霞鹜文楷）"
 mkdir -p "$DIST/fonts"

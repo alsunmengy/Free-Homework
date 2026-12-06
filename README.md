@@ -485,8 +485,37 @@ Windows 侧不需要任何东西；如果想在 Windows 上重编 exe，用 MSYS
 | 黑白灰三级文字（`#fafafa` / `#c8c8cd` / `#96969d`） | 同三级；按钮主色白底黑字（`#fafafa` on `#0b0b0c`） |
 | 五列卡片画廊 | 四块卡片：`01 输入` / `02 进度与日志` / `03 API 设置` / `04 运行` |
 
-界面按 **1080×720 逻辑像素**排版，绘制时统一 `ScaleTransform(dpi/96)`，所以 125%/150% 缩放下
-文字与圆角都是矢量放大，不会糊。标题栏用 `DwmSetWindowAttribute(20)` 请求深色。
+### 13.3.1 高 DPI 与清晰度（v1.0.1 重做）
+
+v1.0.0 的做法是"1080×720 逻辑像素 + 绘制时整幅 `ScaleTransform`"，实测在 4K/200% 下偏糊。
+v1.0.1 直接把这一层拆掉，改成**物理像素直绘**：
+
+| 项 | 实现 | 位置 |
+|---|---|---|
+| DPI 感知 | `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`，失败降级 Per-Monitor → System；manifest 同时声明 `permonitorv2,system` | `EnableDpiAwareness()` / `windows/app.manifest` |
+| 初始 DPI | 先用系统 DPI 估，窗口落到具体监视器后用 `GetDpiForMonitor` 校正并重设窗口尺寸 | `DpiForMonitorOfWindow()` |
+| 跨屏拖动 | `WM_DPICHANGED` 里重建字体 + 按系统建议矩形 `SetWindowPos` + 重排 | `WndProc` |
+| 尺寸/间距 | 全部走 `PX(logical) = round(logical × dpi / 96)`，没有任何写死像素 | `static inline int PX(double)` |
+| 字号 | 字体在 `LoadFonts()` 里按 `px(逻辑字号 × dpi/96)` 直接造物理像素高（`UnitPixel`） | `LoadFonts()` |
+| 文字光栅化 | `TextRenderingHintClearTypeGridFit`；画布是 **32bpp DIB**（`CreateCompatibleBitmap` 常给 24bpp，会让 GDI+ 静默关掉 ClearType） | `Paint()` / `WM_PAINT` |
+| 边框/圆角 | 1.0px 描边 + 官方圆弧路径，按物理像素落点，不发虚 | `StrokeRound()` |
+| 最小尺寸 | `WM_GETMINMAXINFO` 按 DPI 换算 880×620 下限，防卡片互相压死 | `WndProc` |
+| 窗口初始尺寸 | 设计尺寸 1180×800 按 DPI 放大 → 夹到监视器工作区 → 保底最小；4K@100% 不顶满、1080p@150% 不超出 | `ComputeInitialSize()` |
+| 字体 | `AddFontResourceExW(FR_PRIVATE\|FR_NOT_ENUM)` + `PrivateFontCollection::AddFontFile`，只用包内 `fonts/`，不写系统目录、不需要管理员；缺失时回退雅黑 | `RegisterPrivateFont()` |
+
+右上角胶囊会显示当前实际百分比与 DPI 值（例如 `v1.0.1 · x64 · 150% (144 dpi)`），
+用户随时能确认程序有没有正确识别缩放。
+
+**多分辨率取证**（不弹窗、不改系统设置，走同一套渲染代码）：
+
+```bat
+:: 包根目录里的「生成多分辨率截图.bat」双击即可
+FreeHomework.exe --screenshot out.png --dpi 144 --screen 2560x1440
+```
+
+`--dpi` 指定缩放（96/120/144/168/192/240 = 100%/125%/150%/175%/200%/250%），
+`--screen WxH` 指定"假装屏幕工作区这么大"，程序用与真实启动完全相同的尺寸公式算窗口大小。
+每张图旁边会生成同名 `.txt`，写着实际出图尺寸与 DPI，避免"图多大"靠猜。
 
 能做的事：选 PDF（按钮或拖拽进窗口）、选输出根目录、填随机种子、填 base_url/model/API key、
 看 5 步进度条与实时日志（滚轮翻历史）、`打开产物目录`、`停止`。
