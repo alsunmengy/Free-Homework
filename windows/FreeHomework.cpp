@@ -92,8 +92,12 @@ struct Metrics {
 static int g_lblH = 0;
 static int g_bodyH = 0;
 // 每行"标签"的 y（Layout 算出来，Paint 直接用，保证两边不会各算一套）
+// 输入框内文字的水平内缩（逻辑像素）。标签也用它 —— 两者必须同源，
+// 否则"标签比框内文字偏左 12px"这种错位在每一行都存在（真机截图实测到）。
+static const int FIELD_INSET = 12;
 static int g_rowA[3] = {0, 0, 0};
 static int g_rowC[3] = {0, 0, 0};
+// 标签矩形（值在 R 定义之后声明）
 
 static Metrics M{};
 static bool g_uiCompact = false;
@@ -107,7 +111,9 @@ static Metrics MakeMetrics(bool compact) {
     Metrics m{};
     if (!compact) {
         m.pad = 28; m.gap = 20; m.rightW = 360; m.rowGap = 28; m.lblGap = 8;
-        m.cardAh = 250; m.cardCh = 340;   // 下面 CardHeights() 会按实测行高覆盖
+        // 只作为 needH 的估算；真正绘制高度由 Layout 按实测行高算（g_cardAhPx/g_cardChPx），
+        // 但两边用同一套公式，估错也不会错位。
+        m.cardAh = 306; m.cardCh = 298;
         m.fieldH = 38; m.innerPad = 20;
         m.btnBig = 44; m.btnMid = 38; m.btnSmall = 34;
         // 字号整体上调一档：之前 13/12 在 34px 框里只剩 1/3 高度，看着"框大字小"。
@@ -115,7 +121,7 @@ static Metrics MakeMetrics(bool compact) {
         m.fMono = 14; m.fMonoSm = 12;
     } else {
         m.pad = 20; m.gap = 14; m.rightW = 320; m.rowGap = 20; m.lblGap = 6;
-        m.cardAh = 216; m.cardCh = 292;
+        m.cardAh = 274; m.cardCh = 266;
         m.fieldH = 34; m.innerPad = 15;
         m.btnBig = 38; m.btnMid = 33; m.btnSmall = 30;
         m.fH1 = 24; m.fH2 = 16; m.fBody = 14; m.fSmall = 12; m.fBtn = 14;
@@ -141,6 +147,12 @@ struct R {
 };
 
 static R MakeR(int x, int y, int w, int h) { R r; r.x = x; r.y = y; r.w = w; r.h = h; return r; }
+
+// 卡 A / 卡 C 每行标签的矩形（Layout 算出来，Paint 直接用；两边不各算一套就不会错位）
+static R g_lblA[3];
+static R g_lblC[3];
+// 卡片高度由"实测行高"推出来（不再写死），Layout 算、Paint 用，两边同一份
+static int g_cardAhPx = 0, g_cardChPx = 0;
 
 static void RoundedRectPath(GraphicsPath& p, const R& r, float rad) {
     float d = rad * 2;
@@ -198,9 +210,11 @@ static Font* ShrunkFont(Font* base, int step) {
     return f;
 }
 
+// role：只在 --dump-layout 里用，给"标签(1) / 输入框内文字(2)"分类，
+// 好让脚本能直接核对"标签左边界 == 框内文字左边界"。
 static void DrawText(Graphics& g, const wstring& s, Font& f, const Color& c, const R& r,
                      StringAlignment al = StringAlignmentNear, StringAlignment ln = StringAlignmentCenter,
-                     bool ellipsis = true) {
+                     bool ellipsis = true, int role = 0) {
     if (s.empty()) return;
     SolidBrush b(c);
     StringFormat fmt;
@@ -241,7 +255,7 @@ static void DrawText(Graphics& g, const wstring& s, Font& f, const Color& c, con
                               std::to_wstring((int)use->GetSize()) + L"|" +
                               std::to_wstring((int)m.Width) + L"|" + std::to_wstring((int)m.Height) + L"|" +
                               std::to_wstring(trunc) + L"|" + std::to_wstring((int)al) + L"|" +
-                              std::to_wstring((int)ln) + L"|" + snip);
+                              std::to_wstring((int)ln) + L"|" + snip + L"|" + std::to_wstring(role));
     }
 }
 
@@ -255,12 +269,14 @@ static int TextHeight(Graphics& g, Font& f) {
 }
 
 // 等宽小标签：手动加字距，模仿 ui-moments 的 eyebrow 排版
-static void DrawEyebrow(Graphics& g, const wstring& s, Font& f, const Color& c, float x, float y, float spacing = 1.6f) {
+static void DrawEyebrow(Graphics& g, const wstring& s, Font& f, const Color& c, float x, float y,
+                        float spacing = 1.6f, int role = 0) {
     SolidBrush b(c);
     StringFormat fmt;
     fmt.SetAlignment(StringAlignmentNear);
     fmt.SetLineAlignment(StringAlignmentNear);
     float cx = x;
+    float maxW = 0, maxH = 0;
     for (wchar_t ch : s) {
         wstring one(1, ch);
         RectF m;
@@ -268,6 +284,19 @@ static void DrawEyebrow(Graphics& g, const wstring& s, Font& f, const Color& c, 
         RectF dr(cx, y, m.Width + 4, m.Height + 4);
         g.DrawString(one.c_str(), 1, &f, dr, &fmt, &b);
         cx += m.Width + spacing;
+        if (m.Width + 4 > maxW) maxW = m.Width + 4;
+        if (m.Height > maxH) maxH = m.Height;
+    }
+    // 标签也要进 --dump-layout：否则"标签与输入框内的文字左边界是否齐"没法用脚本验。
+    if (!g_dumpLayoutPath.empty()) {
+        const float totalW = (cx - spacing) - x;
+        wstring snip = s.substr(0, 40);
+        for (auto& ch : snip) if (ch == L'|' || ch == L'\r' || ch == L'\n') ch = L' ';
+        g_dumpItems.push_back(std::to_wstring((int)x) + L"|" + std::to_wstring((int)y) + L"|" +
+                              std::to_wstring((int)totalW) + L"|" + std::to_wstring((int)maxH) + L"|" +
+                              std::to_wstring((int)f.GetSize()) + L"|" +
+                              std::to_wstring((int)totalW) + L"|" + std::to_wstring((int)maxH) + L"|0|0|0|" + snip +
+                              L"|" + std::to_wstring(role));
     }
 }
 
@@ -585,6 +614,16 @@ static int g_contentX = 0;
 // 逻辑 → 物理像素（四舍五入，保证边框落在整像素上不发虚）
 static inline int PX(double logical) { return (int)lround(logical * UiScale()); }
 
+// 字形页 G1 卡内部纵向位置：Layout 摆按钮/输入框，Paint 画标签与源图框，两边必须用同一组函数。
+static inline int GlyphSrcY(const R& c) { return c.y + PX(58); }
+static inline int GlyphBtnY(const R& c) { return GlyphSrcY(c) + PX(M.fieldH) + PX(14); }
+static inline int GlyphLabY(const R& c) { return GlyphBtnY(c) + PX(M.fieldH) + PX(28); }
+static inline int GlyphChrY(const R& c) { return GlyphLabY(c) + g_lblH + PX(6); }
+static inline int GlyphCardH() {
+    return PX(58) + PX(M.fieldH) + PX(14) + PX(M.fieldH) + PX(28) + g_lblH + PX(6)
+           + PX(M.fieldH) + PX(18);
+}
+
 static void AddField(FieldId id, const wstring& ph, bool pw) {
     Field f;
     f.id = id;
@@ -660,15 +699,17 @@ static void Layout() {
         g_contentX = 0;
         const int pad = PX(M.pad), gap = PX(M.gap);
         const int top = pad + PX(92);
-        const int g1h = PX(M.cardAh - 34);
-        // 卡 G1：源图 + 字母 + 按钮
-        if (Button* b = FindButton(B_G_PICK)) b->rect = MakeR(pad + PX(20), top + PX(96), PX(120), PX(M.fieldH));
-        if (Button* b = FindButton(B_G_CUT)) b->rect = MakeR(pad + PX(156), top + PX(96), PX(128), PX(M.fieldH));
-        if (Button* b = FindButton(B_G_RESTORE)) b->rect = MakeR(pad + PX(296), top + PX(96), PX(136), PX(M.fieldH));
-        if (Button* b = FindButton(B_G_REFRESH)) b->rect = MakeR(pad + PX(444), top + PX(96), PX(96), PX(M.fieldH));
+        const int g1h = GlyphCardH();
+        R card1 = MakeR(pad, top, W - pad * 2, g1h);
+        const int yBtn = GlyphBtnY(card1), yChr = GlyphChrY(card1);
+        // 卡 G1：源图 + 字符 + 按钮（y 全部由 Glyph*Y() 算，Paint 用同一组）
+        if (Button* b = FindButton(B_G_PICK)) b->rect = MakeR(pad + PX(20), yBtn, PX(120), PX(M.fieldH));
+        if (Button* b = FindButton(B_G_CUT)) b->rect = MakeR(pad + PX(156), yBtn, PX(128), PX(M.fieldH));
+        if (Button* b = FindButton(B_G_RESTORE)) b->rect = MakeR(pad + PX(296), yBtn, PX(136), PX(M.fieldH));
+        if (Button* b = FindButton(B_G_REFRESH)) b->rect = MakeR(pad + PX(444), yBtn, PX(96), PX(M.fieldH));
         if (Button* b = FindButton(B_G_BACK)) b->rect = MakeR(W - pad - PX(120), top + PX(14), PX(100), PX(M.btnSmall));
-        // 字符名输入框（任意单字符；留空则按 (字).png 从文件名取）
-        if (Field* f = FindField(F_GCHAR)) f->rect = MakeR(pad + PX(56), top + PX(142), PX(180), PX(M.fieldH));
+        // 字符名输入框（留空就用文件名）
+        if (Field* f = FindField(F_GCHAR)) f->rect = MakeR(pad + PX(56) + PX(FIELD_INSET), yChr, PX(180), PX(M.fieldH));
         const int halfW = (W - pad * 2 - gap) / 2;
         const int g2top = top + g1h + gap;
         const int g2h = H - pad - g2top;
@@ -688,22 +729,29 @@ static void Layout() {
     const int top = pad + PX(92);
 
     const int fieldH = PX(M.fieldH), btnW = PX(82), innerPad = PX(M.innerPad);
-    const int cardA_h = PX(M.cardAh);
 
-    // ---- 行位置：标签高(实测) + 标签/输入框间距 + 控件高，行间 rowGap ----
-    {
-        const int rowH = g_lblH + PX(M.lblGap) + fieldH;
-        const int step = rowH + PX(M.rowGap) - g_lblH;   // 相邻两行"标签"的间距
-        for (int i = 0; i < 3; ++i) {
-            g_rowA[i] = top + PX(32) + i * step;
-            g_rowC[i] = top + PX(32) + i * step;
-        }
+    // ---- 行位置与卡片高度：全部由实测行高(g_lblH) + 常量间距推出来 ----
+    // 以前是"标签 y 写死 30/115/196 + 卡片高写死 250"，实测行高一变就压到卡片标题、
+    // 或者第三行贴到卡片底边（--dump-layout 能直接看到重叠）。
+    const int headH = PX(46);                                  // 卡片标题占位（标题 14~36 + 留白）
+    const int rowBlock = g_lblH + PX(M.lblGap) + fieldH;        // 一行 = 标签 + 间距 + 输入框
+    const int rowStep = rowBlock + PX(M.rowGap);
+    g_cardAhPx = headH + 3 * rowBlock + 2 * PX(M.rowGap) + PX(18);
+    g_cardChPx = headH + 3 * rowBlock + 2 * PX(M.rowGap) + PX(10);
+    const int cardA_h = g_cardAhPx;      // 必须用刚算出来的值：上一帧的 g_cardAhPx 首帧是 0，
+                                         // 卡 B 会因此跑到卡 A 上面去（--dump-layout 抓到过重叠）
+    for (int i = 0; i < 3; ++i) {
+        g_rowA[i] = top + headH + i * rowStep;
+        g_rowC[i] = top + headH + i * rowStep;
     }
 
     // ---- 左卡 A：输入 ----
     {
         const int cx = x0 + innerPad, cw = leftW - innerPad * 2;
         auto fy = [&](int lblY) { return lblY + g_lblH + PX(M.lblGap); };
+        // 标签矩形与输入框内文字**同一个左边界**（cx + FIELD_INSET），y 用同一套实测行位置
+        for (int i = 0; i < 3; ++i)
+            g_lblA[i] = MakeR(cx + PX(FIELD_INSET), g_rowA[i], cw - PX(FIELD_INSET), g_lblH);
         if (Field* f = FindField(F_PDF)) f->rect = MakeR(cx, fy(g_rowA[0]), cw - btnW - PX(10), fieldH);
         if (Button* b = FindButton(B_PICK_PDF)) b->rect = MakeR(cx + cw - btnW, fy(g_rowA[0]), btnW, fieldH);
         if (Field* f = FindField(F_OUT)) f->rect = MakeR(cx, fy(g_rowA[1]), cw - btnW - PX(10), fieldH);
@@ -714,7 +762,7 @@ static void Layout() {
     // ---- 左卡 B：进度 ----
     {
         const int cx = x0 + innerPad, cw = leftW - innerPad * 2;
-        const int bTop = top + cardA_h + gap;
+        const int bTop = top + cardA_h + gap;   // cardA_h 已是实测高度
         const int logTop = bTop + PX(14) + g_lblH + PX(6) + g_bodyH + PX(10) + PX(6) + PX(18);
         const int logH = (H - pad) - logTop - PX(18);
         g_log_rect = MakeR(cx, logTop, cw, logH > PX(60) ? logH : PX(60));
@@ -724,6 +772,8 @@ static void Layout() {
     {
         const int cx = x1 + innerPad, cw = rightW - innerPad * 2;
         auto fy = [&](int lblY) { return lblY + g_lblH + PX(M.lblGap); };
+        for (int i = 0; i < 3; ++i)
+            g_lblC[i] = MakeR(cx + PX(FIELD_INSET), g_rowC[i], cw - PX(FIELD_INSET), g_lblH);
         if (Field* f = FindField(F_BASE)) f->rect = MakeR(cx, fy(g_rowC[0]), cw, fieldH);
         if (Field* f = FindField(F_MODEL)) f->rect = MakeR(cx, fy(g_rowC[1]), cw, fieldH);
         if (Field* f = FindField(F_KEY)) f->rect = MakeR(cx, fy(g_rowC[2]), cw, fieldH);
@@ -748,6 +798,13 @@ static void Layout() {
 }
 
 // ---------------------------------------------------------------- 绘制
+
+// 输入框标签：左边界与框内文字同源，垂直方向在给定矩形里居中（矩形由 Layout 按实测行高算）
+static void DrawFieldLabel(Graphics& g, const wstring& s, const R& r) {
+    if (!f_mono_sm || r.w <= 0) return;
+    const int th = TextHeight(g, *f_mono_sm);
+    DrawEyebrow(g, s, *f_mono_sm, kInk3, (float)r.x, (float)(r.y + (r.h - th) / 2), (float)PX(1.0), 1);
+}
 
 static void CardBack(Graphics& g, const R& r) {
     FillRoundGrad(g, r, (float)PX(RADIUS_CARD), Color(255, 26, 26, 30), Color(255, 18, 18, 21));
@@ -855,7 +912,7 @@ static void Paint(HDC hdc, int physW, int physH) {
     // 右上角胶囊：显示"界面缩放"，点一下就整体放大/缩小（几何与字号用同一个倍数）。
     {
         wchar_t chipBuf[128];
-        _snwprintf(chipBuf, 128, L"界面 %d%% · v1.0.4", (int)(g_zoom * 100.0 + 0.5));
+        _snwprintf(chipBuf, 128, L"界面 %d%% · v1.0.5", (int)(g_zoom * 100.0 + 0.5));
         wstring chip = chipBuf;
         R cr = MakeR(W - g_contentX - pad - PX(200), hy + PX(2), PX(200), PX(30));
         if (Button* zb = FindButton(B_ZOOM)) { cr = zb->rect; zb->hover = zb->hover; }
@@ -872,16 +929,12 @@ static void Paint(HDC hdc, int physW, int physH) {
     const int top = pad + PX(92);
     const int innerPad = PX(M.innerPad);
 
-    auto label = [&](const wstring& s, int x, int y) {
-        DrawEyebrow(g, s, *f_mono_sm, kInk3, (float)x, (float)y, (float)PX(1.0));
-    };
-
     // ---- 卡 A ----
-    R cardA = MakeR(x0, top, leftW, PX(M.cardAh));
+    R cardA = MakeR(x0, top, leftW, g_cardAhPx > 0 ? g_cardAhPx : PX(M.cardAh));
     CardBack(g, cardA);
     DrawCardTitle(g, cardA, L"01", L"输入");
 
-    label(L"试卷 PDF", cardA.x + innerPad, cardA.y + PX(30));
+    DrawFieldLabel(g, L"试卷 PDF", g_lblA[0]);
     if (Field* f = FindField(F_PDF)) {
         R fr = f->rect;
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
@@ -889,7 +942,8 @@ static void Paint(HDC hdc, int physW, int physH) {
         if (f_mono) {
             wstring shown = f->text.empty() ? f->placeholder : f->text;
             DrawText(g, shown, *f_mono, f->text.empty() ? Color(255, 96, 96, 102) : kInk2,
-                     MakeR(fr.x + PX(12), fr.y, fr.w - PX(24), fr.h));
+                     MakeR(fr.x + PX(FIELD_INSET), fr.y, fr.w - PX(FIELD_INSET * 2), fr.h),
+                     StringAlignmentNear, StringAlignmentCenter, true, 2);
         }
     }
     if (Button* b = FindButton(B_PICK_PDF)) {
@@ -898,14 +952,15 @@ static void Paint(HDC hdc, int physW, int physH) {
         DrawText(g, b->label, *f_btn, kInk, b->rect, StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
-    label(L"输出目录", cardA.x + innerPad, cardA.y + PX(115));
+    DrawFieldLabel(g, L"输出目录", g_lblA[1]);
     if (Field* f = FindField(F_OUT)) {
         R fr = f->rect;
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
         StrokeRound(g, fr, (float)PX(RADIUS_FIELD), f->focused ? kLine2 : kLine, 1.0f);
         wstring shown = f->text.empty() ? f->placeholder : f->text;
         DrawText(g, shown, *f_mono, f->text.empty() ? Color(255, 96, 96, 102) : kInk2,
-                 MakeR(fr.x + PX(12), fr.y, fr.w - PX(24), fr.h));
+                 MakeR(fr.x + PX(FIELD_INSET), fr.y, fr.w - PX(FIELD_INSET * 2), fr.h),
+                     StringAlignmentNear, StringAlignmentCenter, true, 2);
     }
     if (Button* b = FindButton(B_PICK_OUT)) {
         if (b->hover) FillRound(g, b->rect, b->rect.h / 2.0f, kSurface2);
@@ -913,18 +968,19 @@ static void Paint(HDC hdc, int physW, int physH) {
         DrawText(g, b->label, *f_btn, kInk, b->rect, StringAlignmentCenter, StringAlignmentCenter, false);
     }
 
-    label(L"随机种子 seed", cardA.x + innerPad, cardA.y + PX(196));
+    DrawFieldLabel(g, L"随机种子 seed", g_lblA[2]);
     if (Field* f = FindField(F_SEED)) {
         R fr = f->rect;
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
         StrokeRound(g, fr, (float)PX(RADIUS_FIELD), f->focused ? kLine2 : kLine, 1.0f);
         wstring shown = f->text.empty() ? f->placeholder : f->text;
         DrawText(g, shown, *f_mono, f->text.empty() ? Color(255, 96, 96, 102) : kInk2,
-                 MakeR(fr.x + PX(12), fr.y, fr.w - PX(24), fr.h));
+                 MakeR(fr.x + PX(FIELD_INSET), fr.y, fr.w - PX(FIELD_INSET * 2), fr.h),
+                     StringAlignmentNear, StringAlignmentCenter, true, 2);
     }
 
     // ---- 卡 B ----
-    const int bTop = top + PX(M.cardAh) + gap;
+    const int bTop = top + cardA.h + gap;
     R cardB = MakeR(x0, bTop, leftW, H - pad - bTop);
     if (cardB.h > PX(M.fieldH * 2)) {
         CardBack(g, cardB);
@@ -946,12 +1002,12 @@ static void Paint(HDC hdc, int physW, int physH) {
     }
 
     // ---- 卡 C ----
-    R cardC = MakeR(x1, top, rightW, PX(M.cardCh));
+    R cardC = MakeR(x1, top, rightW, g_cardChPx > 0 ? g_cardChPx : PX(M.cardCh));
     CardBack(g, cardC);
     DrawCardTitle(g, cardC, L"03", L"API 设置");
-    label(L"服务地址 base_url", cardC.x + innerPad, cardC.y + PX(30));
-    label(L"模型 model", cardC.x + innerPad, cardC.y + PX(86));
-    label(L"API KEY", cardC.x + innerPad, cardC.y + PX(142));
+    DrawFieldLabel(g, L"服务地址 base_url", g_lblC[0]);
+    DrawFieldLabel(g, L"模型 model", g_lblC[1]);
+    DrawFieldLabel(g, L"API KEY", g_lblC[2]);
 
     for (auto& f : g_fields) {
         if (f.id != F_BASE && f.id != F_MODEL && f.id != F_KEY) continue;
@@ -971,11 +1027,12 @@ static void Paint(HDC hdc, int physW, int physH) {
         const int rightPad = (f.id == F_KEY) ? PX(52) : 0;
         Color tc = f.text.empty() ? Color(255, 96, 96, 102) : kInk;
         DrawText(g, shown, (f.id == F_KEY && !f.password) ? *f_mono : *f_body, tc,
-                 MakeR(fr.x + PX(12), fr.y, fr.w - PX(24) - rightPad, fr.h));
+                 MakeR(fr.x + PX(FIELD_INSET), fr.y, fr.w - PX(FIELD_INSET * 2) - rightPad, fr.h),
+                     StringAlignmentNear, StringAlignmentCenter, true, 2);
 
         if (f.focused && g_caret_on && !g_running) {
             Font* ff = (f.id == F_KEY && !f.password) ? f_mono : f_body;
-            int cx = fr.x + PX(12);
+            int cx = fr.x + PX(FIELD_INSET);
             if (!shown.empty()) {
                 RectF m;
                 g.MeasureString(L"||||||||||", 10, ff, PointF(0, 0), &m);
@@ -1219,20 +1276,21 @@ static wstring GlyphFilePath(const wstring& letter, const wstring& file) {
 void DrawGlyphPage(Graphics& g, int W, int H) {
     const int pad = PX(M.pad);
     const int top = pad + PX(92);
-    const int g1h = PX(M.cardAh - 34);
+    const int g1h = GlyphCardH();
 
-    DrawEyebrow(g, L"GLYPH SHEET · 手写体", *f_mono_sm, kInk3, (float)pad, (float)(pad + PX(2)), (float)PX(1.6));
-    DrawText(g, L"手写体 / 字形素材", *f_h1, kInk, MakeR(pad - 1, pad + PX(16), PX(520), PX(38)),
+    DrawEyebrow(g, L"GLYPH SHEET · 手写体", *f_mono_sm, kInk3, (float)pad, (float)pad, (float)PX(1.6));
+    DrawText(g, L"手写体 / 字形素材", *f_h1, kInk, MakeR(pad - 1, pad + PX(28), PX(520), PX(38)),
              StringAlignmentNear, StringAlignmentNear, false);
     DrawText(g, L"字符身份只取自文件名：E.png / 7.png / 拆.png 都行；逐块像素校验，不合格会列出。",
-             *f_body, kInk3, MakeR(pad, pad + PX(56), PX(760), PX(22)), StringAlignmentNear, StringAlignmentNear, false);
+             *f_body, kInk3, MakeR(pad, pad + PX(70), PX(760), TextHeight(g, *f_body)),
+             StringAlignmentNear, StringAlignmentNear, false);
 
     R card1 = MakeR(pad, top, W - pad * 2, g1h);
     CardBack(g, card1);
     DrawCardTitle(g, card1, L"G1", L"素材与字母");
 
     {
-        R fr = MakeR(card1.x + PX(20), card1.y + PX(44), card1.w - PX(40), PX(34));
+        R fr = MakeR(card1.x + PX(20), GlyphSrcY(card1), card1.w - PX(40), PX(M.fieldH));
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
         StrokeRound(g, fr, (float)PX(RADIUS_FIELD), kLine, 1.0f);
         wstring shown;
@@ -1246,7 +1304,8 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
             if (g_gsrc.size() > 3) shown += L" …";
         }
         DrawText(g, shown, *f_mono, g_gsrc.empty() ? Color(255, 96, 96, 102) : kInk2,
-                 MakeR(fr.x + PX(12), fr.y, fr.w - PX(24), fr.h));
+                 MakeR(fr.x + PX(FIELD_INSET), fr.y, fr.w - PX(FIELD_INSET * 2), fr.h),
+                     StringAlignmentNear, StringAlignmentCenter, true, 2);
     }
 
     auto btn = [&](BtnId id, bool primary) {
@@ -1264,7 +1323,8 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
                      StringAlignmentCenter, StringAlignmentCenter, false);
         }
     };
-    DrawEyebrow(g, L"SOURCE PNG", *f_mono_sm, kInk3, (float)(card1.x + PX(20)), (float)(card1.y + PX(30)), (float)PX(1.0));
+    DrawEyebrow(g, L"SOURCE PNG", *f_mono_sm, kInk3,
+                (float)(card1.x + PX(20) + PX(FIELD_INSET)), (float)GlyphSrcY(card1) - PX(18), (float)PX(1.0));
     btn(B_G_PICK, false);
     btn(B_G_CUT, true);
     btn(B_G_RESTORE, false);
@@ -1272,7 +1332,8 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
     btn(B_G_BACK, false);
 
     // 字符名输入框：任意单字符都能填（不再有 A~F 这种固定枚举）
-    DrawEyebrow(g, L"字符", *f_mono_sm, kInk3, (float)(card1.x + PX(20)), (float)(card1.y + PX(150)), (float)PX(1.0));
+    DrawEyebrow(g, L"字符", *f_mono_sm, kInk3,
+                (float)(card1.x + PX(20) + PX(FIELD_INSET)), (float)GlyphLabY(card1), (float)PX(1.0));
     if (Field* f = FindField(F_GCHAR)) {
         R fr = f->rect;
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
@@ -1287,7 +1348,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         }
     }
     DrawText(g, L"填了就用它，留空就用文件名", *f_mono_sm, Color(255, 110, 110, 118),
-             MakeR(card1.x + PX(246), card1.y + PX(148), card1.w - PX(280), PX(18)),
+             MakeR(card1.x + PX(246), GlyphLabY(card1) - PX(2), card1.w - PX(280), PX(18)),
              StringAlignmentNear, StringAlignmentCenter);
 
     {
