@@ -58,6 +58,13 @@ static const Color kField(255, 16, 16, 18);
 static const Color kLogBg(255, 14, 14, 16);
 static const Color kAccent(255, 250, 250, 250);
 static const Color kAccentInk(255, 11, 11, 12);
+// --- 渲染/取证开关（DrawText 在文件前部，这些要先行声明）---
+static int g_pxMode = -1;                     // -1 = 用默认；0..3 = PixelOffsetMode 实测档位
+static int g_snapText = -1;                   // -1 = 默认；0/1 = 文字矩形原点是否对齐整像素
+static wstring g_dumpLayoutPath;              // --dump-layout 目标文件（空 = 不记录）
+static vector<wstring> g_dumpItems;            // 已绘制的文字项（矩形 + 实测尺寸）
+static bool g_lastClamped = false;             // 截图尺寸是否被夹到"最小可用尺寸"
+
 static const Color kOk(255, 120, 220, 160);
 static const Color kBad(255, 240, 120, 120);
 
@@ -75,8 +82,18 @@ struct Metrics {
     int innerPad;                // 卡片内边距
     int btnBig, btnMid, btnSmall;
     double fH1, fH2, fBody, fSmall, fBtn, fMono, fMonoSm;
+    int rowGap;                  // 同一张卡里"行与行"的间距
+    int lblGap;                  // 标签与它下面输入框的间距
     int needW, needH;            // 完整显示所需的最小客户区（由下面的 MakeMetrics 算出）
 };
+
+// 实测出来的"一行标签"的实际像素高（由 MeasureTextMetrics() 在 LoadFonts 之后填）。
+// 排版一律用它算行高，不写死 18/22 这种"看着大概够"的数字。
+static int g_lblH = 0;
+static int g_bodyH = 0;
+// 每行"标签"的 y（Layout 算出来，Paint 直接用，保证两边不会各算一套）
+static int g_rowA[3] = {0, 0, 0};
+static int g_rowC[3] = {0, 0, 0};
 
 static Metrics M{};
 static bool g_uiCompact = false;
@@ -89,14 +106,14 @@ static const wchar_t* g_monoName = L"Consolas";
 static Metrics MakeMetrics(bool compact) {
     Metrics m{};
     if (!compact) {
-        m.pad = 28; m.gap = 20; m.rightW = 340;
-        m.cardAh = 230; m.cardCh = 322;
+        m.pad = 28; m.gap = 20; m.rightW = 340; m.rowGap = 26; m.lblGap = 7;
+        m.cardAh = 230; m.cardCh = 322;   // 下面 CardHeights() 会按实测行高覆盖
         m.fieldH = 34; m.innerPad = 20;
         m.btnBig = 40; m.btnMid = 36; m.btnSmall = 32;
         m.fH1 = 26; m.fH2 = 15; m.fBody = 13; m.fSmall = 12; m.fBtn = 13;
         m.fMono = 12; m.fMonoSm = 11;
     } else {
-        m.pad = 18; m.gap = 12; m.rightW = 300;
+        m.pad = 18; m.gap = 12; m.rightW = 300; m.rowGap = 18; m.lblGap = 5;
         m.cardAh = 200; m.cardCh = 276;
         m.fieldH = 30; m.innerPad = 14;
         m.btnBig = 34; m.btnMid = 30; m.btnSmall = 28;
@@ -204,7 +221,27 @@ static void DrawText(Graphics& g, const wstring& s, Font& f, const Color& c, con
         if (ellipsis) fmt.SetTrimming(StringTrimmingEllipsisCharacter);
     }
     RectF rr((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h);
+    const bool snap = (g_snapText < 0) ? true : (g_snapText != 0);
+    if (snap) {
+        // 文字原点必须落在整像素上：竖直居中对齐会算出 x.5，半像素偏移会让每个笔画摊成两列灰。
+        rr.X = (REAL)std::floor(rr.X + 0.5);
+        rr.Y = (REAL)std::floor(rr.Y + 0.5);
+    }
     g.DrawString(s.c_str(), (INT)s.size(), use, rr, &fmt, &b);
+
+    // --dump-layout：把每一项的矩形与实测文字尺寸记下来，供脚本核对"有没有挤出框/压到别人"。
+    // 只记数字，不参与绘制；不开这个开关时零开销。
+    if (!g_dumpLayoutPath.empty()) {
+        int trunc = (m.Width > (REAL)r.w || m.Height > (REAL)r.h) ? 1 : 0;
+        wstring snip = s.substr(0, 40);
+        for (auto& ch : snip) if (ch == L'|' || ch == L'\r' || ch == L'\n') ch = L' ';
+        g_dumpItems.push_back(std::to_wstring((int)r.x) + L"|" + std::to_wstring((int)r.y) + L"|" +
+                              std::to_wstring((int)r.w) + L"|" + std::to_wstring((int)r.h) + L"|" +
+                              std::to_wstring((int)use->GetSize()) + L"|" +
+                              std::to_wstring((int)m.Width) + L"|" + std::to_wstring((int)m.Height) + L"|" +
+                              std::to_wstring(trunc) + L"|" + std::to_wstring((int)al) + L"|" +
+                              std::to_wstring((int)ln) + L"|" + snip);
+    }
 }
 
 // 一行文字需要多高（按真实字体度量），用来把卡片高度算准，不靠"目测 22px 够不够"
@@ -253,12 +290,11 @@ static std::string WtoU8(const wstring& w) {
 
 // ---------------------------------------------------------------- 全局状态
 
-enum FieldId { F_PDF = 1, F_OUT, F_SEED, F_BASE, F_MODEL, F_KEY, F_NONE = 0 };
+enum FieldId { F_PDF = 1, F_OUT, F_SEED, F_BASE, F_MODEL, F_KEY, F_GCHAR, F_NONE = 0 };
 enum BtnId {
     B_PICK_PDF = 101, B_PICK_OUT, B_EYE, B_START, B_OPEN, B_STOP, B_SKIP,
     // 手写体页
-    B_GO_GLYPHS, B_G_PICK, B_G_CUT, B_G_RESTORE, B_G_BACK, B_G_REFRESH,
-    B_LETTER_A = 201   // A..Z 用 B_LETTER_A + i
+    B_GO_GLYPHS, B_G_PICK, B_G_CUT, B_G_RESTORE, B_G_BACK, B_G_REFRESH
 };
 
 struct Field {
@@ -324,7 +360,9 @@ static bool g_caret_on = true;
 // ---------------------------------------------------------------- 手写体页状态
 static int g_page = 0;                       // 0=主界面 1=手写体/字形素材
 static vector<wstring> g_gsrc;               // 本次选中的素材图
-static bool g_letterOn[26] = {false};        // 字母开关（默认全关：从文件名推断）
+static vector<wstring> g_gnonconf;           // 不合 (字).png 规则的文件清单
+static vector<wstring> g_gwarns;              // 拆字成功但值得提示（样本偏少等）
+
 static vector<wstring> g_gitems;             // "L|file|w|h|bars"
 static vector<wstring> g_grejs;              // "L|bbox|reason"
 static vector<wstring> g_gsums;              // "L|accepted|rejected|..."
@@ -417,6 +455,15 @@ static bool write_text_file(const wstring& path, const wstring& text) {
     BOOL ok = WriteFile(h, u8.data(), (DWORD)u8.size(), &wrote, nullptr);
     CloseHandle(h);
     return ok != 0;
+}
+
+static void WriteFileUtf8(const wstring& path, const std::string& bytes) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    WriteFile(h, bytes.data(), (DWORD)bytes.size(), &wrote, nullptr);
+    CloseHandle(h);
 }
 
 static wstring ReadFileW(const wstring& p) {
@@ -539,10 +586,39 @@ static void InitModels() {
     AddField(F_BASE, L"https://api.example.com/v1", false);
     AddField(F_MODEL, L"模型名，例如 gpt-4o-mini", false);
     AddField(F_KEY, L"sk-...", true);
+    AddField(F_GCHAR, L"留空=从文件名 (字).png 读取", false);
     for (auto& f : g_fields) f.rect = MakeR(0, 0, 0, 0);
     if (Field* f = FindField(F_OUT)) { f->text = g_outdir; f->caret = (int)f->text.size(); }
     if (Field* f = FindField(F_BASE)) f->text = L"";
     if (Field* f = FindField(F_MODEL)) f->text = L"";
+}
+
+// 用真实的字体对象量出一行文字的实际像素高（GDI+ MeasureString，按当前 DPI 的真实字号）。
+// 排版里所有"行高"都用这个值推，不靠目测。
+static void MeasureTextMetrics() {
+    HDC dc = GetDC(nullptr);
+    Graphics g(dc);
+    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+    auto measure = [&](Font* f) -> int {
+        if (!f) return 0;
+        StringFormat fmt;
+        fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        RectF m;
+        // 用最高和最矮的字混排，取一个真实的行高（含下伸部）
+        g.MeasureString(L"\u4e2dAg\u91d1gy", 6, f, PointF(0, 0), &fmt, &m);
+        return (int)ceilf(m.Height);
+    };
+    g_lblH = measure(f_mono_sm);
+    g_bodyH = measure(f_body);
+    ReleaseDC(nullptr, dc);
+}
+
+// 卡高按"实测行高 + 明确间距"算：3 行控件，每行 = 标签高 + lblGap + 控件高，行间 rowGap
+static void CardHeights() {
+    const int titleH = PX(44);              // 卡标题 + eyebrow 那一行
+    const int rowUnit = g_lblH + PX(M.lblGap) + PX(M.fieldH);
+    M.cardAh = titleH + 3 * rowUnit + 2 * PX(M.rowGap) + PX(16);
+    M.cardCh = M.cardAh;
 }
 
 static void LoadFonts();   // 前向声明：Layout 里换版式时要重建字体
@@ -572,11 +648,8 @@ static void Layout() {
         if (Button* b = FindButton(B_G_RESTORE)) b->rect = MakeR(pad + PX(296), top + PX(96), PX(136), PX(M.fieldH));
         if (Button* b = FindButton(B_G_REFRESH)) b->rect = MakeR(pad + PX(444), top + PX(96), PX(96), PX(M.fieldH));
         if (Button* b = FindButton(B_G_BACK)) b->rect = MakeR(W - pad - PX(120), top + PX(14), PX(100), PX(M.btnSmall));
-        // 字母胶囊 A..F
-        for (int i = 0; i < 6; ++i) {
-            if (Button* b = FindButton((BtnId)(B_LETTER_A + i)))
-                b->rect = MakeR(pad + PX(20) + i * PX(38), top + PX(146), PX(32), PX(30));
-        }
+        // 字符名输入框（任意单字符；留空则按 (字).png 从文件名取）
+        if (Field* f = FindField(F_GCHAR)) f->rect = MakeR(pad + PX(56), top + PX(142), PX(180), PX(M.fieldH));
         const int halfW = (W - pad * 2 - gap) / 2;
         const int g2top = top + g1h + gap;
         const int g2h = H - pad - g2top;
@@ -593,24 +666,32 @@ static void Layout() {
     const int fieldH = PX(M.fieldH), btnW = PX(82), innerPad = PX(M.innerPad);
     const int cardA_h = PX(M.cardAh);
 
+    // ---- 行位置：标签高(实测) + 标签/输入框间距 + 控件高，行间 rowGap ----
+    {
+        const int rowH = g_lblH + PX(M.lblGap) + fieldH;
+        const int step = rowH + PX(M.rowGap) - g_lblH;   // 相邻两行"标签"的间距
+        for (int i = 0; i < 3; ++i) {
+            g_rowA[i] = top + PX(32) + i * step;
+            g_rowC[i] = top + PX(32) + i * step;
+        }
+    }
+
     // ---- 左卡 A：输入 ----
     {
         const int cx = x0 + innerPad, cw = leftW - innerPad * 2;
-        int y = top + PX(44);
-        if (Field* f = FindField(F_PDF)) f->rect = MakeR(cx, y, cw - fieldH - PX(10), fieldH);
-        if (Button* b = FindButton(B_PICK_PDF)) b->rect = MakeR(cx + cw - btnW, y, btnW, fieldH);
-        y += fieldH + PX(26);
-        if (Field* f = FindField(F_OUT)) f->rect = MakeR(cx, y, cw - fieldH - PX(10), fieldH);
-        if (Button* b = FindButton(B_PICK_OUT)) b->rect = MakeR(cx + cw - btnW, y, btnW, fieldH);
-        y += fieldH + PX(26);
-        if (Field* f = FindField(F_SEED)) f->rect = MakeR(cx, y, cw, fieldH);
+        auto fy = [&](int lblY) { return lblY + g_lblH + PX(M.lblGap); };
+        if (Field* f = FindField(F_PDF)) f->rect = MakeR(cx, fy(g_rowA[0]), cw - btnW - PX(10), fieldH);
+        if (Button* b = FindButton(B_PICK_PDF)) b->rect = MakeR(cx + cw - btnW, fy(g_rowA[0]), btnW, fieldH);
+        if (Field* f = FindField(F_OUT)) f->rect = MakeR(cx, fy(g_rowA[1]), cw - btnW - PX(10), fieldH);
+        if (Button* b = FindButton(B_PICK_OUT)) b->rect = MakeR(cx + cw - btnW, fy(g_rowA[1]), btnW, fieldH);
+        if (Field* f = FindField(F_SEED)) f->rect = MakeR(cx, fy(g_rowA[2]), cw, fieldH);
     }
 
     // ---- 左卡 B：进度 ----
     {
         const int cx = x0 + innerPad, cw = leftW - innerPad * 2;
         const int bTop = top + cardA_h + gap;
-        const int logTop = bTop + PX(92);
+        const int logTop = bTop + PX(14) + g_lblH + PX(6) + g_bodyH + PX(10) + PX(6) + PX(18);
         const int logH = (H - pad) - logTop - PX(18);
         g_log_rect = MakeR(cx, logTop, cw, logH > PX(60) ? logH : PX(60));
     }
@@ -618,11 +699,12 @@ static void Layout() {
     // ---- 右卡 C：API ----
     {
         const int cx = x1 + innerPad, cw = rightW - innerPad * 2;
-        int y = top + PX(44);
-        if (Field* f = FindField(F_BASE)) { f->rect = MakeR(cx, y, cw, fieldH); y += fieldH + PX(22); }
-        if (Field* f = FindField(F_MODEL)) { f->rect = MakeR(cx, y, cw, fieldH); y += fieldH + PX(22); }
-        if (Field* f = FindField(F_KEY)) { f->rect = MakeR(cx, y, cw, fieldH); }
-        if (Button* b = FindButton(B_EYE)) b->rect = MakeR(cx + cw - PX(52), y + PX(7), PX(44), PX(20));
+        auto fy = [&](int lblY) { return lblY + g_lblH + PX(M.lblGap); };
+        if (Field* f = FindField(F_BASE)) f->rect = MakeR(cx, fy(g_rowC[0]), cw, fieldH);
+        if (Field* f = FindField(F_MODEL)) f->rect = MakeR(cx, fy(g_rowC[1]), cw, fieldH);
+        if (Field* f = FindField(F_KEY)) f->rect = MakeR(cx, fy(g_rowC[2]), cw, fieldH);
+        if (Button* b = FindButton(B_EYE))
+            b->rect = MakeR(cx + cw - PX(52), fy(g_rowC[2]) + PX(5), PX(44), fieldH - PX(10));
     }
 
     // ---- 右卡 D：运行 ----
@@ -707,7 +789,13 @@ static void DrawLog(Graphics& g) {
 static void Paint(HDC hdc, int physW, int physH) {
     Graphics g(hdc);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    // PixelOffsetMode 决定边缘落在像素中心还是像素边界上，是"发虚/锐利"的直接开关；
+    // 用 --pxmode 在真机上逐档实测后再定默认值（不靠猜）。
+    if (g_pxMode == 0) g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    else if (g_pxMode == 1) g.SetPixelOffsetMode(PixelOffsetModeNone);
+    else if (g_pxMode == 2) g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    else if (g_pxMode == 3) g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    else g.SetPixelOffsetMode(PixelOffsetModeHalf);
     g.SetCompositingQuality(CompositingQualityHighSpeed);
     // 目标是 32bppRGB 不透明画布，ClearType 才能真正生效（PARGB 位图上会被 GDI+ 禁掉）
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
@@ -742,7 +830,7 @@ static void Paint(HDC hdc, int physW, int physH) {
     // 右上角：版本胶囊 + 当前 DPI（方便用户与排障确认）
     {
         wchar_t chipBuf[128];
-        _snwprintf(chipBuf, 128, L"v1.0.2 · x64 · %d%% (%d dpi)", (int)(g_dpi * 100.0 / 96.0 + 0.5), g_dpi);
+        _snwprintf(chipBuf, 128, L"v1.0.3 · x64 · %d%% (%d dpi)", (int)(g_dpi * 100.0 / 96.0 + 0.5), g_dpi);
         wstring chip = chipBuf;
         RectF m;
         g.MeasureString(chip.c_str(), (INT)chip.size(), f_small, PointF(0, 0), &m);
@@ -816,13 +904,16 @@ static void Paint(HDC hdc, int physW, int physH) {
         CardBack(g, cardB);
         DrawCardTitle(g, cardB, L"02", L"进度与日志");
         {
+            const int line1 = cardB.y + PX(14);
+            const int line2 = line1 + g_lblH + PX(6);
+            const int barY = line2 + g_bodyH + PX(10);
             wstring cnt = std::to_wstring(g_step) + L" / " + std::to_wstring(g_steps);
-            DrawText(g, cnt, *f_mono, kInk3, MakeR(cardB.x + cardB.w - PX(100), cardB.y + PX(16), PX(80), PX(20)),
+            DrawText(g, cnt, *f_mono, kInk3, MakeR(cardB.x + cardB.w - PX(100), line1, PX(80), g_lblH),
                      StringAlignmentFar, StringAlignmentCenter, false);
             DrawText(g, g_step_text, *f_body, g_running ? kInk : kInk3,
-                     MakeR(cardB.x + innerPad, cardB.y + PX(42), cardB.w - PX(120), PX(22)),
+                     MakeR(cardB.x + innerPad, line2, cardB.w - PX(120), g_bodyH),
                      StringAlignmentNear, StringAlignmentNear);
-            DrawProgressBar(g, MakeR(cardB.x + innerPad, cardB.y + PX(68), cardB.w - innerPad * 2, PX(6)),
+            DrawProgressBar(g, MakeR(cardB.x + innerPad, barY, cardB.w - innerPad * 2, PX(6)),
                             g_pct / 100.0);
         }
         DrawLog(g);
@@ -879,13 +970,26 @@ static void Paint(HDC hdc, int physW, int physH) {
     }
 
     {
-        DrawText(g, L"key 只存本机 %APPDATA%\\FreeHomework\\key.bin（DPAPI 加密）", *f_mono_sm,
-                 Color(255, 110, 110, 118),
-                 MakeR(cardC.x + innerPad, cardC.y + cardC.h - PX(62), cardC.w - innerPad * 2, PX(18)),
-                 StringAlignmentNear, StringAlignmentCenter);
-        DrawText(g, L"不编译进 exe、不写进仓库、不进任何产物。", *f_mono_sm, Color(255, 110, 110, 118),
-                 MakeR(cardC.x + innerPad, cardC.y + cardC.h - PX(44), cardC.w - innerPad * 2, PX(18)),
-                 StringAlignmentNear, StringAlignmentCenter);
+        // 提示放在 key 输入框**下面**（不是按卡片底对齐：紧凑版卡片矮，按底对齐会压到输入框上）。
+        // 行距与行数按剩余高度算，放不下就少画一行，绝不越界。
+        const Color kHint(255, 110, 110, 118);
+        if (Field* kf = FindField(F_KEY)) {
+            const int lh = PX(g_uiCompact ? 13 : 16);
+            int hy = kf->rect.y + kf->rect.h + PX(g_uiCompact ? 6 : 8);
+            const int bottom = cardC.y + cardC.h - PX(6);
+            const wchar_t* hint[3] = {
+                L"key 只存本机 %APPDATA%\\FreeHomework\\key.bin",
+                L"（DPAPI 加密）不编译进 exe、不写进仓库，",
+                L"也不进任何产物。",
+            };
+            for (int i = 0; i < 3; ++i) {
+                if (hy + lh > bottom) break;
+                DrawText(g, hint[i], *f_mono_sm, kHint,
+                         MakeR(cardC.x + innerPad, hy, cardC.w - innerPad * 2, lh),
+                         StringAlignmentNear, StringAlignmentCenter);
+                hy += lh;
+            }
+        }
     }
 
     // ---- 卡 D ----
@@ -1038,7 +1142,7 @@ static vector<wstring> Split(const wstring& s, wchar_t sep) {
 }
 
 static void LoadGlyphSummary() {
-    g_gitems.clear(); g_grejs.clear(); g_gsums.clear();
+    g_gitems.clear(); g_grejs.clear(); g_gsums.clear(); g_gnonconf.clear(); g_gwarns.clear();
     g_gverdict.clear(); g_gmsg.clear(); g_gactive.clear();
     if (g_thumbs) {
         for (auto& kv : *g_thumbs) delete kv.second;
@@ -1062,6 +1166,8 @@ static void LoadGlyphSummary() {
                               L"（连通域 " + f[4] + L" → 归组 " + f[5] + L" → 拆分 " + f[6] + L"）");
         else if (f[0] == L"ITEM" && f.size() >= 6) g_gitems.push_back(line);
         else if (f[0] == L"REJ" && f.size() >= 4) g_grejs.push_back(f[1] + L"|" + f[2] + L"|" + f[3]);
+        else if (f[0] == L"NONCONFORM" && f.size() >= 3) g_gnonconf.push_back(f[1] + L"  —— " + f[2]);
+        else if (f[0] == L"WARN" && f.size() >= 2) g_gwarns.push_back(f[1]);
     }
 }
 
@@ -1092,7 +1198,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
     DrawEyebrow(g, L"GLYPH SHEET · 手写体", *f_mono_sm, kInk3, (float)pad, (float)(pad + PX(2)), (float)PX(1.6));
     DrawText(g, L"手写体 / 字形素材", *f_h1, kInk, MakeR(pad - 1, pad + PX(16), PX(520), PX(38)),
              StringAlignmentNear, StringAlignmentNear, false);
-    DrawText(g, L"选自己的透明底 PNG，按 alpha 通道确定性拆字；不合格的块会列出来并保留原默认。",
+    DrawText(g, L"字符身份只认文件名 (字).png —— 括号里那一个字就是字形；逐块像素校验，不合格会列出并保留原默认。",
              *f_body, kInk3, MakeR(pad, pad + PX(56), PX(760), PX(22)), StringAlignmentNear, StringAlignmentNear, false);
 
     R card1 = MakeR(pad, top, W - pad * 2, g1h);
@@ -1104,7 +1210,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
         StrokeRound(g, fr, (float)PX(RADIUS_FIELD), kLine, 1.0f);
         wstring shown;
-        if (g_gsrc.empty()) shown = L"还没有选素材图（选 1 张或多张 .png，文件名用 A.png / E.png 这种最省事）";
+        if (g_gsrc.empty()) shown = L"还没有选素材图（选 1 张或多张 .png，文件名必须是 (字).png，例如 (拆).png）";
         else {
             shown = std::to_wstring(g_gsrc.size()) + L" 张：";
             for (size_t i = 0; i < g_gsrc.size() && i < 3; ++i) {
@@ -1139,22 +1245,32 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
     btn(B_G_REFRESH, false);
     btn(B_G_BACK, false);
 
-    DrawEyebrow(g, L"字母", *f_mono_sm, kInk3, (float)(card1.x + PX(20)) - PX(26), (float)(card1.y + PX(153)), (float)PX(1.0));
-    for (int i = 0; i < 6; ++i) {
-        Button* b = FindButton((BtnId)(B_LETTER_A + i));
-        if (!b) continue;
-        const bool on = g_letterOn[i];
-        FillRound(g, b->rect, (float)PX(8), on ? kAccent : kField);
-        StrokeRound(g, b->rect, (float)PX(8), on ? kAccent : kLine2, 1.0f);
-        wstring L(1, (wchar_t)(L'A' + i));
-        DrawText(g, L, *f_mono, on ? kAccentInk : kInk3, b->rect, StringAlignmentCenter, StringAlignmentCenter, false);
+    // 字符名输入框：任意单字符都能填（不再有 A~F 这种固定枚举）
+    DrawEyebrow(g, L"字符", *f_mono_sm, kInk3, (float)(card1.x + PX(20)), (float)(card1.y + PX(150)), (float)PX(1.0));
+    if (Field* f = FindField(F_GCHAR)) {
+        R fr = f->rect;
+        FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
+        StrokeRound(g, fr, (float)PX(RADIUS_FIELD), f->focused ? kLine2 : kLine, 1.0f);
+        wstring shown = f->text.empty() ? f->placeholder : f->text;
+        DrawText(g, shown, *f_body, f->text.empty() ? Color(255, 96, 96, 102) : kInk,
+                 MakeR(fr.x + PX(10), fr.y, fr.w - PX(20), fr.h));
+        if (f->focused && g_caret_on) {
+            int cx = fr.x + PX(10) + (int)(f->text.empty() ? 0 : PX(M.fMono));
+            Pen pen(kInk, 1.4f);
+            g.DrawLine(&pen, (REAL)cx, (REAL)(fr.y + PX(8)), (REAL)cx, (REAL)(fr.y + fr.h - PX(8)));
+        }
     }
+    DrawText(g, L"身份只认文件名 (字).png；此处填写则覆盖文件名", *f_mono_sm, Color(255, 110, 110, 118),
+             MakeR(card1.x + PX(246), card1.y + PX(148), card1.w - PX(280), PX(18)),
+             StringAlignmentNear, StringAlignmentCenter);
 
     {
         const R& r = g_preview_rect;
         CardBack(g, r);
         DrawCardTitle(g, r, L"G2", L"拆出的字形");
-        const int cols = 6, cw = PX(74), ch = PX(92);
+        // 列数必须由卡片实际宽度决定：写死 6 列在紧凑版（窄卡）上会横向溢出，压到右边 G3 的文字。
+        const int cw = PX(74), ch = PX(92);
+        const int cols = std::max(1, (r.w - PX(36)) / cw);
         int x0 = r.x + PX(18), y0 = r.y + PX(44);
         int maxRows = (r.h - PX(70)) / ch;
         if (maxRows < 1) maxRows = 1;
@@ -1202,10 +1318,33 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         DrawCardTitle(g, r, L"G3", L"剔除清单（源图坐标 + 原因）");
         const int lineH = PX(16);
         int maxLines = (r.h - PX(70)) / lineH;
-        int total = (int)g_grejs.size() + (int)g_gsums.size();
+        const int nc = (int)g_gnonconf.size();
+        const int nw = (int)g_gwarns.size();
+        int total = (int)g_grejs.size() + (int)g_gsums.size() + nc + (nc ? 1 : 0) + nw;
         int startIdx = 0;
         if (total > maxLines && g_gscroll > 0) startIdx = std::min(total - maxLines, g_gscroll);
         int y = r.y + PX(46), idx = 0;
+        if (nc) {
+            if (idx++ >= startIdx && (idx - startIdx) <= maxLines) {
+                DrawText(g, L"不合 (字).png 规则的文件（已跳过）：", *f_mono_sm, Color(255, 230, 190, 120),
+                         MakeR(r.x + PX(18), y, r.w - PX(36), lineH), StringAlignmentNear, StringAlignmentNear);
+                y += lineH;
+            }
+            for (const wstring& s : g_gnonconf) {
+                if (idx++ < startIdx) continue;
+                if ((idx - startIdx) > maxLines) break;
+                DrawText(g, s, *f_mono_sm, Color(255, 230, 190, 120),
+                         MakeR(r.x + PX(18), y, r.w - PX(36), lineH), StringAlignmentNear, StringAlignmentNear);
+                y += lineH;
+            }
+        }
+        for (const wstring& s : g_gwarns) {
+            if (idx++ < startIdx) continue;
+            if ((idx - startIdx) > maxLines) break;
+            DrawText(g, L"⚠ " + s, *f_mono_sm, Color(255, 226, 186, 108),
+                     MakeR(r.x + PX(18), y, r.w - PX(36), lineH), StringAlignmentNear, StringAlignmentNear);
+            y += lineH;
+        }
         for (const wstring& s : g_gsums) {
             if (idx++ < startIdx) continue;
             if ((idx - startIdx) > maxLines) break;
@@ -1233,6 +1372,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         int sy = H - pad - PX(22);
         Color c = kInk2;
         if (g_gverdict == L"OK") c = kOk;
+        else if (g_gverdict == L"PART") c = Color(255, 226, 186, 108);
         else if (g_gverdict == L"FAIL" || g_gverdict == L"ERR") c = kBad;
         SolidBrush dot(g_gbusy ? Color(255, 240, 240, 240) : c);
         g.FillEllipse(&dot, (REAL)pad, (REAL)(sy + PX(7)), (REAL)PX(6), (REAL)PX(6));
@@ -1315,8 +1455,9 @@ static void RunGlyphJob(bool restore) {
         cmd += L" --restore";
     } else {
         for (const wstring& s : g_gsrc) cmd += L" --src " + QuoteArg(s);
-        for (int i = 0; i < 26 && i < (int)g_gsrc.size(); ++i) {
-            if (g_letterOn[i]) cmd += L" --letter " + wstring(1, (wchar_t)(L'A' + i));
+        // 界面填了字符名 → 对本次选中的所有图都用这个字符（覆盖文件名规则）
+        if (Field* f = FindField(F_GCHAR)) {
+            if (!f->text.empty()) cmd += L" --letter " + QuoteArg(f->text);
         }
     }
 
@@ -1380,6 +1521,7 @@ static void PollGlyphJob() {
         if (g_gmsg.empty()) g_gmsg = L"完成（退出码 " + std::to_wstring(code) + L"）";
     }
     if (code != 0 && g_gverdict == L"OK") g_gverdict = L"ERR";
+    if (code == 1 && g_gverdict == L"OK") g_gverdict = L"PART";
     g_gscroll = 0;
     g_gpscroll = 0;
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -1666,19 +1808,6 @@ static void HandleClick(int x, int y) {
             return;
         }
     }
-    // 手写体页的字母芯片
-    if (g_page == 1) {
-        for (int i = 0; i < 6; ++i) {
-            if (Button* b = FindButton((BtnId)(B_LETTER_A + i))) {
-                if (b->rect.hit(x, y)) {
-                    g_letterOn[i] = !g_letterOn[i];
-                    InvalidateRect(g_hwnd, nullptr, FALSE);
-                    return;
-                }
-            }
-        }
-    }
-
     for (auto& f : g_fields) {
         if (f.rect.hit(x, y)) {
             FocusField(f.id);
@@ -1754,7 +1883,9 @@ static void LoadFonts() {
     // 关键：字号 = 逻辑字号 × 当前 DPI / 96，直接得到物理像素高，
     // 不做任何后置缩放 —— 这是"清晰"的根本。
     const double s = g_dpi / 96.0;
-    auto px = [&](double logical) { return (float)(logical * s); };
+    // 字号必须落到**整像素**：ClearTypeGridFit 在非整数像素尺寸下会启用亚像素定位，
+    // 字形边缘被摊到 2~3 像素上，看起来就是"糊"（这是本轮实测定位到的真因之一）。
+    auto px = [&](double logical) { return (float)std::max(8.0, std::round(logical * s)); };
 
     delete f_h1; delete f_h2; delete f_body; delete f_small; delete f_mono; delete f_mono_sm; delete f_btn;
     f_h1 = new Font(sans, px(M.fH1), FontStyleRegular, UnitPixel);
@@ -1773,6 +1904,8 @@ static void LoadFonts() {
         for (auto& kv : *g_smallFonts) delete kv.second;
         g_smallFonts->clear();
     }
+    MeasureTextMetrics();
+    CardHeights();
 }
 
 // ---------------------------------------------------------------- 窗口过程
@@ -1780,6 +1913,14 @@ static void LoadFonts() {
 // 解析 "1920x1080" 这种尺寸串。
 // 不用 wcstol/swscanf_s：真机上它们会静默给出 0（跨 MSVCRT/UCRT 行为不一致），
 // 这里逐字符手算，只认 ASCII 数字，完全不依赖 locale 和 CRT 实现。
+static int ParseInt(const wstring& s) {
+    int v = 0; bool neg = false; size_t i = 0;
+    while (i < s.size() && s[i] == L' ') ++i;
+    if (i < s.size() && s[i] == L'-') { neg = true; ++i; }
+    for (; i < s.size() && s[i] >= L'0' && s[i] <= L'9'; ++i) v = v * 10 + (s[i] - L'0');
+    return neg ? -v : v;
+}
+
 static bool ParseSize(const wchar_t* s, int* outW, int* outH) {
     if (!s) return false;
     long vals[2] = {0, 0};
@@ -2166,6 +2307,20 @@ static bool RenderToPng(const wstring& path) {
     Paint(mem, pw, ph);
     SelectObject(mem, old);
 
+    if (!g_dumpLayoutPath.empty()) {
+        std::string body;
+        for (const wstring& line : g_dumpItems) {
+            body += WtoU8(L"T|" + line);
+            body += "\n";
+        }
+        body += WtoU8(L"META|client=" + std::to_wstring(g_W) + L"x" + std::to_wstring(g_H) +
+                      L"|dpi=" + std::to_wstring(g_dpi) +
+                      L"|compact=" + std::to_wstring((int)g_uiCompact) +
+                      L"|items=" + std::to_wstring(g_dumpItems.size()));
+        body += "\n";
+        WriteFileUtf8(g_dumpLayoutPath, body);
+    }
+
     Gdiplus::Bitmap out(dib, nullptr);
     CLSID png;
     bool ok = GetEncoderClsid(L"image/png", &png) >= 0 && out.Save(path.c_str(), &png, nullptr) == Ok;
@@ -2216,10 +2371,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     g_buttons.push_back({B_G_RESTORE, L"恢复内置默认", {}, false, false, false, false, false});
     g_buttons.push_back({B_G_REFRESH, L"刷新", {}, false, false, false, false, false});
     g_buttons.push_back({B_G_BACK, L"← 返回", {}, false, false, false, false, false});
-    for (int i = 0; i < 6; ++i) {
-        wstring lab(1, (wchar_t)(L'A' + i));
-        g_buttons.push_back({(BtnId)(B_LETTER_A + i), lab, {}, false, false, true, false, false});
-    }
+
 
     LoadConfig();
     LoadGlyphSummary();
@@ -2312,6 +2464,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             out2 += L"req_after=" + std::to_wstring(g_reqW) + L"x" + std::to_wstring(g_reqH) + L"\r\n";
             out2 += L"compact=" + std::to_wstring((int)g_uiCompact) + L"\r\n";
             out2 += L"needW=" + std::to_wstring(M.needW) + L" needH=" + std::to_wstring(M.needH) + L"\r\n";
+            if (g_hwnd) {
+                out2 += L"monitor_dpi=" + std::to_wstring(DpiForMonitorOfWindow(g_hwnd)) + L"\r\n";
+                out2 += L"window_dpi=" + std::to_wstring(DpiForWindow(g_hwnd)) + L"\r\n";
+            }
+            out2 += L"client=" + std::to_wstring(g_W) + L"x" + std::to_wstring(g_H) + L"\r\n";
+            out2 += L"lbl_h=" + std::to_wstring(g_lblH) + L" body_h=" + std::to_wstring(g_bodyH) + L"\r\n";
+            if (f_h1) out2 += L"font_h1_px=" + std::to_wstring((int)f_h1->GetSize()) + L"\r\n";
+            if (f_body) out2 += L"font_body_px=" + std::to_wstring((int)f_body->GetSize()) + L"\r\n";
+            if (f_mono_sm) out2 += L"font_mono_sm_px=" + std::to_wstring((int)f_mono_sm->GetSize()) + L"\r\n";
             write_text_file(fp, out2);
         }
     }
@@ -2365,6 +2526,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     // --screenshot <路径>：只出图不显示窗口，给无交互桌面的环境取证用
     {
         wstring cmd = lpCmdLine ? lpCmdLine : L"";
+        {
+            size_t pm = cmd.find(L"--pxmode ");
+            if (pm != wstring::npos) g_pxMode = ParseInt(cmd.substr(pm + 8));
+            size_t sn = cmd.find(L"--snap ");
+            if (sn != wstring::npos) g_snapText = ParseInt(cmd.substr(sn + 7));
+        }
+        {
+            size_t dl = cmd.find(L"--dump-layout ");
+            if (dl != wstring::npos) {
+                wstring rest2 = cmd.substr(dl + 13);
+                while (!rest2.empty() && rest2.front() == L' ') rest2.erase(rest2.begin());
+                wstring pth;
+                if (!rest2.empty() && rest2.front() == L'"') {
+                    size_t q = rest2.find(L'"', 1);
+                    pth = (q == wstring::npos) ? rest2.substr(1) : rest2.substr(1, q - 1);
+                } else {
+                    size_t sp = rest2.find(L' ');
+                    pth = (sp == wstring::npos) ? rest2 : rest2.substr(0, sp);
+                }
+                while (!pth.empty() && (pth.back() == L'\r' || pth.back() == L'\n')) pth.pop_back();
+                g_dumpLayoutPath = pth;
+            }
+        }
         size_t k = cmd.find(L"--screenshot ");
         if (k != wstring::npos) {
             wstring rest = cmd.substr(k + 13);
@@ -2380,11 +2564,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             while (!path.empty() && (path.back() == L'\r' || path.back() == L'\n')) path.pop_back();
             // 截图模式下客户区以"目标尺寸"为准，而不是窗口实际尺寸：
             // 真机上屏幕比窗口小时系统会把窗口夹到屏幕内，靠窗口尺寸取证会失真。
+            bool clamped = false;
             if (g_reqW > 0 && g_reqH > 0) {
                 g_W = g_reqW;
                 g_H = g_reqH;
             }
+            {
+                // 和 WM_GETMINMAXINFO 同一条下限：真实窗口拖不到比紧凑版更小，
+                // 所以截图也不能画一个"真实不存在"的更小尺寸（那会算出负数矩形）。
+                const Metrics cm = MakeMetrics(true);
+                if (g_W < PX(cm.needW)) { g_W = PX(cm.needW); clamped = true; }
+                if (g_H < PX(cm.needH)) { g_H = PX(cm.needH); clamped = true; }
+            }
             Layout();
+            g_lastClamped = clamped;
             bool ok = RenderToPng(path);
             // 把实际出图尺寸写进同目录的 .txt，避免"图多大"靠猜
             {
@@ -2394,8 +2587,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 if (h != INVALID_HANDLE_VALUE) {
                     char buf[256];
                     int n = _snprintf_s(buf, sizeof(buf), _TRUNCATE,
-                                        "client=%dx%d dpi=%d scale=%d%% ok=%d\r\n",
-                                        g_W, g_H, g_dpi, (int)(g_dpi * 100.0 / 96.0 + 0.5), (int)ok);
+                                        "client=%dx%d dpi=%d scale=%d%% ok=%d clamped=%d\r\n",
+                                        g_W, g_H, g_dpi, (int)(g_dpi * 100.0 / 96.0 + 0.5), (int)ok,
+                                        (int)g_lastClamped);
                     DWORD wrote = 0;
                     if (n > 0) WriteFile(h, buf, (DWORD)n, &wrote, nullptr);
                     CloseHandle(h);

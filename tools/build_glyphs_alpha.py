@@ -35,7 +35,7 @@ def main() -> int:
     p["alpha_th"] = args.alpha_th
     p["min_area"] = args.min_area
     p["gap_ratio"] = args.gap_ratio
-    letter = args.letter.upper()
+    letter = args.letter          # 不做大写转换：a 与 A 是两种字形
     try:
         res = glyphcut.cut_sheet(args.src, letter, args.out, p)
     except glyphcut.GlyphCutError as e:

@@ -40,6 +40,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+from src import glyphs  # noqa: E402
 from src import pdfio  # noqa: E402
 from src import paths  # noqa: E402
 
@@ -98,8 +99,9 @@ def resolve_glyph_root() -> tuple[str, str]:
     user = _user_glyph_root()
     if not os.path.isdir(user):
         return builtin, "包内默认字形"
+    # 任意单字符目录都算（7 / a / 中 / Ω 与 A~F 同等对待），不再有任何字母白名单
     letters = [d for d in sorted(os.listdir(user))
-               if len(d) == 1 and d.isalpha() and d.isupper() and os.path.isdir(os.path.join(user, d))]
+               if glyphs.char_from_dir(d) and os.path.isdir(os.path.join(user, d))]
     if not letters:
         return builtin, "包内默认字形"
     merged = os.path.join(os.path.dirname(user), "glyphs_merged")
@@ -108,13 +110,14 @@ def resolve_glyph_root() -> tuple[str, str]:
     if os.path.isdir(builtin):
         for d in sorted(os.listdir(builtin)):
             src = os.path.join(builtin, d)
-            if len(d) == 1 and d.isupper() and os.path.isdir(src):
+            if glyphs.char_from_dir(d) and os.path.isdir(src):
                 shutil.copytree(src, os.path.join(merged, d))
     for d in letters:
         dst = os.path.join(merged, d)
         shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(os.path.join(user, d), dst)
-    return merged, "用户自定义字形（%s）+ 内置补齐" % "、".join(letters)
+    return merged, "用户自定义字形（%s）+ 内置补齐" % "、".join(
+        (glyphs.char_from_dir(d) or d) for d in letters)
 
 
 def main() -> int:

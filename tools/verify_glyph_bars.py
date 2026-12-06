@@ -19,7 +19,7 @@ def main() -> int:
     if len(sys.argv) < 3:
         print(__doc__ or "用法: verify_glyph_bars.py <字母> <目录>", file=sys.stderr)
         return 2
-    letter, folder = sys.argv[1].upper(), sys.argv[2]
+    letter, folder = sys.argv[1], sys.argv[2]      # 保留大小写：a 与 A 是两种字形
     r = glyphcut.verify_dir(letter, folder)
     if not r.get("expected_bars"):
         print(f"{letter}: 该字母不需要横杠校验（共 {r['total']} 个字形）")

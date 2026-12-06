@@ -45,7 +45,8 @@ def main() -> int:
     base = answers_mod.load(os.path.join(ROOT, "answer.json"))
     layout = json.load(open(os.path.join(ROOT, "layout.json"), encoding="utf-8"))
     pages = os.path.join(ROOT, "pages")
-    on_disk = glyphs_mod.available_letters(args.glyphs)
+    on_disk = [glyphs_mod.char_from_dir(d) for d in glyphs_mod.available_letters(args.glyphs)]
+    on_disk = [c for c in on_disk if c]
     print("磁盘上的字母目录:", " ".join(on_disk))
     for L in on_disk:
         print(f"   {L} = {_count(args.glyphs, L)} 张")

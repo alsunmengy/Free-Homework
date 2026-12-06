@@ -39,9 +39,12 @@ import json
 import os
 import re
 
-# 合法选项：任何单个大写字母（不写死 A~D，E/F 及以后新增的字母都合法）。
-# 具体哪些字母"有素材"由 src/glyphs.py 运行时按磁盘目录判断。
-VALID_LETTERS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# 合法选项：**任意单个可见字符**（大写/小写/数字/希腊/中文都行），不做字符白名单。
+# 具体哪些字符"有素材"由 src/glyphs.py 运行时按磁盘目录判断 —— 有目录就能用。
+# 这行的作用只剩"挡掉空白和控制符"，不再枚举字符集。
+def is_valid_option(ch: str) -> bool:
+    return len(ch) == 1 and ch.isprintable() and not ch.isspace()
+
 EASY_WRONG_THRESHOLD = 0.75
 
 
@@ -66,12 +69,12 @@ def normalize_letters(raw: object, field_name: str, key: str) -> list[str]:
         for ch in part:
             if not ch.strip():
                 continue
-            up = ch.upper()
-            if up not in VALID_LETTERS:
-                raise AnswerError(f"{key}: {field_name} 里出现非法选项 {ch!r}（只能是单个大写字母 A~Z）")
-            if up in letters:
-                raise AnswerError(f"{key}: {field_name} 里选项重复（{up}）")
-            letters.append(up)
+            # 不做字符白名单：只要不是空白/控制符就接受（大小写区别保留，'a' 与 'A' 是两种字形）
+            if not is_valid_option(ch):
+                raise AnswerError(f"{key}: {field_name} 里出现非法选项 {ch!r}（需要单个可见字符）")
+            if ch in letters:
+                raise AnswerError(f"{key}: {field_name} 里选项重复（{ch}）")
+            letters.append(ch)
     if not letters:
         raise AnswerError(f"{key}: {field_name} 为空")
     return letters

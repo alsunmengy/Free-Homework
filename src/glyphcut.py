@@ -20,18 +20,47 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-# 期望横杠数（只有这些字母需要横杠校验；其它字母靠尺寸/行覆盖把关）
-EXPECT_BARS = {"E": 3, "F": 2}
-
-# 横杠位置要求（归一化高度区间）：确认"上横真的在"，而不是数错别处的横线
-BAR_ZONES = {
-    "E": [(0.00, 0.40), (0.20, 0.78), (0.55, 1.00)],
-    "F": [(0.00, 0.35), (0.18, 0.85)],
+# ---------------------------------------------------------------------------- 结构声明（通用）
+# 拆字本身对**任意字符**都一样：不认字符、只看像素。这里只是"要不要额外做横杠校验"的开关。
+#
+# 机制：结构是**按字符声明**的一份可选数据，任意字符都能声明，缺省 = 不做横杠校验
+#      （只走连通域 / 投影切分 / 尺寸异常 / 行覆盖这些纯像素规则，未知字符默认放行）。
+#
+# 为什么默认表里只有 E/F：这是**历史内置素材** Answer/E、Answer/F 的既有声明，
+# 保留它是为了让已发布的字形重建结果逐字节不变（md5 稳定）。它不是白名单 ——
+# 表里没有的字符不会因此被拒绝，只是不做横杠校验。任何字符都可以在调用时用
+# structure={"bars": N, "zones": [(lo,hi), ...]} 明确声明，或写进 STRUCTURE_PRESETS。
+STRUCTURE_PRESETS: dict[str, dict] = {
+    "E": {"bars": 3, "zones": [(0.00, 0.40), (0.20, 0.78), (0.55, 1.00)]},
+    "F": {"bars": 2, "zones": [(0.00, 0.35), (0.18, 0.85)]},
 }
+
+# 兼容旧名字（外部脚本/文档引用过）
+EXPECT_BARS = {k: v["bars"] for k, v in STRUCTURE_PRESETS.items()}
+BAR_ZONES = {k: v["zones"] for k, v in STRUCTURE_PRESETS.items()}
+
+# 自适应模式：不声明横杠数时，用"横杠数明显多于中位数"来抓双影/两字重叠，
+# 这是对任意字符都成立的统计规则（不依赖字符形状）。
+AUTO_BAR_OUTLIER = 2.0     # 某块横杠数 > 中位数 × 该倍数 → 判双影
+
+
+def structure_for(letter: str, structure: dict | None = None) -> dict | None:
+    """取某字符的结构声明。返回 None 表示"不做横杠校验"。
+
+    优先级：显式传入的 structure > STRUCTURE_PRESETS 里的同名条目 > None（放行）。
+    """
+    if structure:
+        bars = structure.get("bars")
+        if not bars:
+            return None
+        zones = structure.get("zones")
+        return {"bars": int(bars), "zones": [tuple(z) for z in zones] if zones else []}
+    return STRUCTURE_PRESETS.get(letter)
 
 DEFAULTS = dict(
     alpha_th=16,
@@ -43,6 +72,53 @@ DEFAULTS = dict(
     max_w_ratio=1.80,
     row_cover_min=0.80,
 )
+
+
+# 字符名里不能出现的字节（会破坏文件名/路径）。除此之外**任意字符**都接受：
+# 大写/小写/数字/希腊字母/中文/CJK 标点，都走同一套像素规则。
+_BAD_CHARS = set(' \t\r\n/\\:*?"<>|_.')
+
+
+# ---------------------------------------------------------------------------- 文件名 = 字符身份
+# 规则：`(X).png` —— 括号里的那一个字符就是这张图对应的字形。
+#   (拆).png  →  字符「拆」
+#   (G).png   →  字符「G」
+#   (7).png   →  字符「7」
+# 这是**唯一**的字符身份来源：不识别图片内容、不查字库、不做任何猜测。
+_FILENAME_RE = re.compile(r"^\((.)\)$")
+
+
+def char_from_filename(path: str) -> str | None:
+    """从 `(X).png` 取字符 X。不符合规则返回 None（由调用方明确提示/跳过，绝不猜）。"""
+    import re as _re
+    stem = os.path.splitext(os.path.basename(path))[0]
+    m = _re.match(r"^\((.)\)$", stem)
+    if not m:
+        return None
+    return normalize_char(m.group(1))
+
+
+def filename_rule_hint() -> str:
+    return "文件名必须是 (字).png，例如 (拆).png / (G).png / (7).png —— 括号里那一个字就是字形身份"
+
+
+def normalize_char(name: str) -> str:
+    """校验并返回字符名。
+
+    这里**不做字符白名单**：只挡文件系统不能用的字符（路径分隔符、冒号、控制符等）。
+    不转大写 —— 'a' 和 'A' 是两种字形，必须区分。
+    """
+    s = (name or "").strip()
+    if not s:
+        raise GlyphCutError("字符名为空")
+    if len(s) != 1:
+        raise GlyphCutError(
+            f"字符名必须是单个字符，收到 {len(s)} 个（{s!r}）。"
+            "如果是多字形素材，请按字符分别提供素材。"
+        )
+    if s in _BAD_CHARS:
+        raise GlyphCutError(f"字符 {s!r} 不能用于文件名，换一个字符（避开空格和 / \\ : * ? \" < > | _ . ）")
+    return s
 
 
 class GlyphCutError(Exception):
@@ -253,9 +329,11 @@ def detect_bars(mask):
     return [(int(y), int(y) + 1) for y in b], "peak", len(a), len(b)
 
 
-def check_bar_zones(bars, h: int, letter: str):
-    """横杠中心是否覆盖该字母应有的上/中(/下)区间。"""
-    zones = BAR_ZONES.get(letter)
+def check_bar_zones(bars, h: int, zones):
+    """横杠中心是否覆盖声明的各个区间（上/中/下）。
+
+    zones 直接由调用方给出（来自结构声明），不查任何字母表 —— 任意字符都能声明自己的区间。
+    """
     if not zones or not bars:
         return True, ""
     centers = [((a + b) / 2) / max(1, h) for a, b in bars]
@@ -351,9 +429,12 @@ def cut_sheet(src: str, letter: str, out: str, params: dict | None = None,
     返回 {"meta": {...}, "report": {...}}；两者结构与 v1 完全一致。
     """
     p = dict(DEFAULTS)
+    structure = None
     if params:
+        params = dict(params)
+        structure = params.pop("structure", None)      # 结构声明不是像素参数，单独取
         p.update(params)
-    letter = letter.upper()
+    letter = normalize_char(letter)
 
     if not os.path.isfile(src):
         raise GlyphCutError(f"素材图不存在: {src}")
@@ -388,7 +469,10 @@ def cut_sheet(src: str, letter: str, out: str, params: dict | None = None,
             splits.append({"block": list(b), "parts": [list(x) for x in parts]})
         pieces.extend(parts)
 
-    need = EXPECT_BARS.get(letter)
+    bar_counts: list[int] = []
+    spec = structure_for(letter, structure)
+    need = spec["bars"] if spec else None
+    zones = spec["zones"] if spec else []
     accepted, rejected = [], []
     for b in pieces:
         b2 = tighten(mask, b)
@@ -414,6 +498,7 @@ def cut_sheet(src: str, letter: str, out: str, params: dict | None = None,
             rejected.append({"bbox": list(b2), "reason": f"行覆盖 {rc:.2f} < {p['row_cover_min']}（缺竖笔/碎片）"})
             continue
         bars, which, na, nb = detect_bars(sub)
+        bar_counts.append(len(bars))
         if need is not None:
             if len(bars) < need:
                 rejected.append({"bbox": list(b2),
@@ -423,12 +508,30 @@ def cut_sheet(src: str, letter: str, out: str, params: dict | None = None,
                 rejected.append({"bbox": list(b2),
                                  "reason": f"横杠 {len(bars)} 条 ≥ 2×{need}，疑似双影/两字重叠"})
                 continue
-            ok_zone, why = check_bar_zones(bars, h, letter)
+            ok_zone, why = check_bar_zones(bars, h, zones)
             if not ok_zone:
                 rejected.append({"bbox": list(b2), "reason": why})
                 continue
         accepted.append({"bbox": b2, "bars": len(bars), "bar_source": which,
                          "span": na, "peak": nb})
+
+    # 自适应双影判定：不依赖字符形状。某块横杠数明显多于中位数 → 两字重叠/双影。
+    # 只对没有显式结构声明的字符生效（有声明时上面已经按声明判过，规则更准）。
+    auto_note = ""
+    if need is None and len(bar_counts) >= 3:
+        med_bars = float(np.median(bar_counts))
+        if med_bars >= 1:
+            limit = max(3.0, med_bars * AUTO_BAR_OUTLIER)
+            keep = []
+            for it in accepted:
+                if it["bars"] > limit:
+                    rejected.append({"bbox": it["bbox"],
+                                     "reason": f"横杠 {it['bars']} 条 > 中位 {med_bars:.0f}×{AUTO_BAR_OUTLIER}（自适应双影判定）"})
+                else:
+                    keep.append(it)
+            if len(keep) != len(accepted):
+                auto_note = f"自适应双影判定剔除 {len(accepted) - len(keep)} 块（中位 {med_bars:.0f} 条横杠）"
+            accepted = keep
 
     row_band = max(1, int(round(med_h * 0.6)))
     accepted.sort(key=lambda it: (round((it["bbox"][1] + it["bbox"][3]) / 2 / row_band), it["bbox"][0]))
@@ -473,8 +576,16 @@ def cut_sheet(src: str, letter: str, out: str, params: dict | None = None,
         "candidates": len(pieces),
         "accepted": len(accepted),
         "rejected": rejected,
-        "bar_check": {"expected": need, "passed": len(accepted), "blocked": len(rejected),
-                      "passed_bar_hist": _hist([i["bars"] for i in items])},
+        "bar_check": {
+            "mode": ("declared" if need is not None else "auto"),
+            "declared_bars": need,
+            "zones": [list(z) for z in zones],
+            "expected": need,
+            "passed": len(accepted),
+            "blocked": len(rejected),
+            "passed_bar_hist": _hist([i["bars"] for i in items]),
+            "auto_note": auto_note,
+        },
     }
 
     if write_png:
@@ -493,16 +604,25 @@ def _hist(vals):
 
 
 # ============================================================ 复核（不看构建期结论）
-def verify_dir(letter: str, root: str, alpha_th: int = 16) -> dict:
-    """独立复核目录里已入库的字形：重新从 PNG 算横杠与区间覆盖。"""
-    letter = letter.upper()
-    need = EXPECT_BARS.get(letter)
-    zones = BAR_ZONES.get(letter, [])
+def verify_dir(letter: str, root: str, alpha_th: int = 16,
+               structure: dict | None = None) -> dict:
+    """独立复核目录里已入库的字形：重新从 PNG 算横杠与区间覆盖。
+
+    对没有结构声明的字符（任意字符默认都是这样），这里只统计数量与尺寸，
+    不硬套横杠规则；返回 mode="none" 说明"该字符未声明横杠期望，仅像素规则"。
+    """
+    letter = normalize_char(letter)
+    spec = structure_for(letter, structure)
+    need = spec["bars"] if spec else None
+    zones = spec["zones"] if spec else []
+    files_all = sorted(f for f in os.listdir(root)
+                       if f.endswith(".png") and f.startswith(letter + "_")
+                       and f[len(letter) + 1:-4].isdigit()) if os.path.isdir(root) else []
     if not need:
-        return {"letter": letter, "total": 0, "passed": 0, "failed": 0,
-                "note": "该字母不需要横杠校验"}
-    files = sorted(f for f in os.listdir(root)
-                   if f.startswith(letter + "_") and f.endswith(".png"))
+        return {"letter": letter, "total": len(files_all), "passed": len(files_all), "failed": 0,
+                "mode": "none", "expected_bars": None,
+                "note": "该字符未声明横杠期望，只做像素规则（连通域/投影切分/尺寸）"}
+    files = files_all
     ok, bad = [], []
     for f in files:
         a = np.array(Image.open(os.path.join(root, f)).convert("RGBA"))[:, :, 3]
@@ -524,7 +644,7 @@ def verify_dir(letter: str, root: str, alpha_th: int = 16) -> dict:
         hist[str(it["bars"])] = hist.get(str(it["bars"]), 0) + 1
     return {
         "letter": letter, "total": len(files), "passed": len(ok), "failed": len(bad),
-        "expected_bars": need, "bar_hist": dict(sorted(hist.items())),
+        "mode": "declared", "expected_bars": need, "bar_hist": dict(sorted(hist.items())),
         "top_bar_ok": sum(1 for it in ok if any(c <= 0.35 for c in it["centers"])),
         "failures": bad,
     }
