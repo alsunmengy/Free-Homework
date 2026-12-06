@@ -1,0 +1,297 @@
+"""贴图核心：把 answer.json 里的答案，用手写字母图贴到题号左边。
+
+对应用户 7 步规格：
+  3. 读取 A/B/C/D 图片数量（运行时扫描，不写死）→ 答案 A 就在 1~A 取随机 n → A_n.png
+  4. 随机旋转 -4~6 度
+  5. 随机缩放 0.8~1.2（必须是浮点数；0.8/1.2 赋给 int 会被截断成 0/1，MD 原示例的 bug）
+  6. 贴到题号前面（左侧）
+  7. 按题序循环到全部做完 —— 而且**每题都必须贴**，不许留空
+
+答案来源：只读 answer.json 里已算好的 `answer` 字段。
+ - 普通题 → answer = 正确答案
+ - 易错题 → answer = 易错项（学生容易写错的那个）
+多选（如 "A B C"）→ 逐字母各取一张图、各自旋转缩放，从右往左贴，
+保证从左到右读出来是 A B C。
+
+【本模块不做任何图像分析/视觉判定】
+没有"读像素判断有没有压字"，也没有"题号是否被覆盖"的图像比对。
+全程只有四步图像操作：读图 → 缩放 → 旋转 → alpha 粘贴。
+位置完全由 PDF 文本层的题号坐标（确定性几何）算出，不靠识别、不靠试。
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+from dataclasses import dataclass
+
+from PIL import Image
+
+from . import answers as answers_mod
+from . import glyphs as glyphs_mod
+
+# 版面常量（改这些就够，不用动逻辑）
+HEIGHT_FACTOR = 1.35     # 手写字高 = 题号字高 × 该系数
+PITCH_CAP = 0.92         # 旋转后高度上限 = 行距 × 该系数（防止插进上下行的手写字）
+RIGHT_GAP_PX = 5.0       # 贴纸右边缘离题号墨迹的距离
+INPUT_GAP_RATIO = 0.12   # 多选时相邻字母的间距 = 字高 × 该比例
+LEFT_CLAMP_PT = 3.0      # 贴纸不许超出这个左边距
+
+
+class ComposeError(Exception):
+    pass
+
+
+@dataclass
+class Sticker:
+    key: str
+    page: int
+    number: str
+    letter: str
+    image: str
+    angle: float
+    scale: float
+    x: int
+    y: int
+    w: int
+    h: int
+    easy_wrong: bool
+
+    def as_dict(self) -> dict:
+        return {
+            "key": self.key, "page": self.page, "number": self.number,
+            "letter": self.letter, "image": os.path.basename(self.image),
+            "angle": round(self.angle, 3), "scale": round(self.scale, 4),
+            "x": self.x, "y": self.y, "w": self.w, "h": self.h,
+            "easy_wrong": self.easy_wrong,
+        }
+
+
+def _line_pitch_pt(boxes: list[dict]) -> float:
+    """用相邻题号的 y 间距中位数估计行距（pt）。纯坐标计算，不涉及图像。"""
+    ys = sorted(b["bbox"][1] for b in boxes)
+    diffs = [b - a for a, b in zip(ys, ys[1:]) if 1.0 < (b - a) < 200.0]
+    if not diffs:
+        return 0.0
+    diffs.sort()
+    return diffs[len(diffs) // 2]
+
+
+def _rect_overlap(a: Sticker, x: int, y: int, w: int, h: int) -> int:
+    """两个矩形的重叠面积 —— 纯几何，不读像素。
+
+    多选时同一题要贴多个字母，用它把相邻字母错开一档，避免两张字叠在一起。
+    这是排版避让（几何），不是图像判定。
+    """
+    x0, y0 = max(a.x, x), max(a.y, y)
+    x1, y1 = min(a.x + a.w, x + w), min(a.y + a.h, y + h)
+    return 0 if (x1 <= x0 or y1 <= y0) else (x1 - x0) * (y1 - y0)
+
+
+def _prep_glyph(path: str, target_h: int, angle: float) -> Image.Image:
+    """读图 → 缩放到目标高（浮点比例）→ 旋转（expand，透明背景）。"""
+    glyph = Image.open(path).convert("RGBA")
+    ratio = target_h / glyph.height
+    new_w = max(1, round(glyph.width * ratio))
+    glyph = glyph.resize((new_w, max(1, target_h)), Image.LANCZOS)
+    if abs(angle) > 1e-9:
+        glyph = glyph.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=(0, 0, 0, 0))
+    return glyph
+
+
+def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_root: str,
+        dpi: int, seed: int | None = None, log=print) -> dict:
+    rng = random.Random(seed)
+
+    questions = {q["key"]: q for q in layout["questions"]}
+    records = answer_data["questions"]
+
+    # 每题都必须有答案 —— 少一条就停，不静默跳过
+    missing = [k for k in questions if k not in records]
+    if missing:
+        raise ComposeError(
+            "answer.json 缺 %d 道题的答案，而每题都必须贴：\n  %s" % (len(missing), ", ".join(missing))
+        )
+
+    # 本次答案真正引用到的字母（决定"哪些素材是必需"）。
+    # 兜底字母（E/F…）只有被答案用到时才参与校验，没用到的卷子不受影响。
+    used_letters = sorted({L for rec in records.values() for L in answers_mod.effective_letters(rec)})
+
+    # ---- 步骤 3：每次初始化都重新扫盘，数量不写死；字母集合也不写死 ----
+    pool = glyphs_mod.scan(glyph_root, required=set(used_letters))
+    counts = pool.counts()
+    on_disk = pool.letters()
+    log("[字形库] 运行时扫描 %s" % os.path.abspath(glyph_root))
+    for L in on_disk:
+        mark = "必需" if L in used_letters else "未用到（不取图）"
+        log("   %s = %d 张   [%s]" % (L, counts[L], mark))
+    for L in pool.empty_dirs:
+        log("   %s = 0 张（目录存在但没有可用图片，未用到则忽略）" % L)
+    log("   本次用到: %s" % (" ".join(used_letters) or "无"))
+    if sum(counts.values()) == 0:
+        raise ComposeError("字形库里一张图都没有")
+
+
+    PT2PX = dpi / 72.0
+    os.makedirs(out_dir, exist_ok=True)
+
+    pages: dict[int, list[dict]] = {}
+    for q in layout["questions"]:
+        pages.setdefault(q["page"], []).append(q)
+
+    all_stickers: list[Sticker] = []
+    per_page_summary: dict[int, dict] = {}
+    warnings: list[str] = []
+    rendered: list[Image.Image] = []   # 供成品 PDF / 预览用
+
+    for page in sorted(pages):
+        src_path = os.path.join(pages_dir, f"page-{page}.png")
+        if not os.path.isfile(src_path):
+            raise ComposeError(
+                f"缺页面图 {src_path}\n  先用 tools/render_pages.sh 把 PDF 渲染成 400dpi PNG"
+            )
+        sheet = Image.open(src_path).convert("RGB")
+
+        boxes = sorted(pages[page], key=lambda b: b["bbox"][1])   # 步骤 7：按题序
+        pitch_pt = _line_pitch_pt(boxes)
+        pitch_px = pitch_pt * PT2PX
+        log("[第 %d 页] %d 道题，行距 ≈ %.2fpt" % (page, len(boxes), pitch_pt))
+
+        placed_here: list[Sticker] = []
+        for box in boxes:
+            key = box["key"]
+            rec = records[key]
+            letters = answers_mod.effective_letters(rec)   # 已含"普通题=正确、易错题=易错项"
+            expect_field = "wrong_answer" if rec.get("easy_wrong") else "correct"
+            if rec.get("answer") != rec.get(expect_field):
+                raise ComposeError(
+                    f"{key}: answer={rec.get('answer')} 与 {expect_field}={rec.get(expect_field)} 不一致，"
+                    "answer.json 被手工改坏了吗？"
+                )
+
+            h_pt = box["bbox"][3] - box["bbox"][1]
+            h_base = h_pt * PT2PX * HEIGHT_FACTOR
+            if pitch_px > 0:
+                h_base = min(h_base, pitch_px * 0.82)
+
+            right_px = box["num_left"] * PT2PX - RIGHT_GAP_PX
+            bottom_px = box["bbox"][3] * PT2PX - 0.05 * h_base
+            left_clamp = LEFT_CLAMP_PT * PT2PX
+
+            # 多选：从右往左贴，最后一个字母紧挨题号，视觉上从左到右才是 A B C
+            for letter in reversed(letters):
+                if pool.count(letter) == 0:
+                    raise ComposeError(f"{key}: 答案是 {letter}，但字形库 {glyph_root}/{letter} 是空的")
+
+                # 步骤 3 后半段：在该字母的 1~N 里取随机整数 n，用 <字母>_<n>.png
+                glyph_path = pool.pick(letter, rng)
+                # 步骤 5：随机缩放 0.8~1.2（浮点！）
+                scale = rng.uniform(0.8, 1.2)
+                target_h = max(4, round(h_base * scale))
+                # 步骤 4：随机旋转 -4~6 度（整数度，与 MD 示例一致）
+                angle = float(rng.randint(-4, 6))
+
+                glyph = _prep_glyph(glyph_path, target_h, angle)
+                # 旋转会撑大外接框，再按行距硬封顶一次，避免插进上下行的手写字
+                if pitch_px > 0:
+                    max_h = round(pitch_px * PITCH_CAP)
+                    if glyph.height > max_h > 4:
+                        ratio = max_h / glyph.height
+                        glyph = glyph.resize((max(1, round(glyph.width * ratio)), max_h), Image.LANCZOS)
+
+                base_x = max(int(round(left_clamp)), round(right_px) - glyph.width)
+                y = max(0, round(bottom_px) - glyph.height)
+
+                # 纯几何避让：多选时若和本题已贴字母的矩形相交，沿 y 轴挪一档
+                if placed_here:
+                    step = (pitch_px * 0.08) if pitch_px > 0 else 4
+                    for dy in (0, -step, step, -2 * step, 2 * step):
+                        ty = max(0, round(bottom_px + dy) - glyph.height)
+                        if not any(_rect_overlap(s, base_x, ty, glyph.width, glyph.height) for s in placed_here):
+                            y = ty
+                            break
+
+                sheet.paste(glyph, (base_x, y), glyph)   # 步骤 6：贴到题号左侧
+
+                st = Sticker(
+                    key=key, page=page, number=box["num"], letter=letter,
+                    image=glyph_path, angle=angle, scale=scale,
+                    x=base_x, y=y, w=glyph.width, h=glyph.height,
+                    easy_wrong=bool(rec.get("easy_wrong")),
+                )
+                placed_here.append(st)
+                all_stickers.append(st)
+
+                log("  [贴] %s 第%s题 %s <- %s  %s题 angle=%.0f° scale=%.3f box=%d,%d %dx%d" % (
+                    key, box["num"], letter, os.path.basename(glyph_path),
+                    "易错" if st.easy_wrong else "正确", angle, scale,
+                    base_x, y, glyph.width, glyph.height))
+
+                right_px = base_x - INPUT_GAP_RATIO * h_base   # 下一个字母继续往左
+
+        out_path = os.path.join(out_dir, f"page-{page}.png")
+        sheet.save(out_path, dpi=(dpi, dpi))
+        rendered.append(sheet)
+        per_page_summary[page] = {
+            "questions": len(boxes),
+            "stickers": len(placed_here),
+            "image": os.path.abspath(out_path),
+        }
+        log("  [出图] %s" % os.path.abspath(out_path))
+
+    # ---- 完整性：每一道题都必须至少贴上一个字母 ----
+    covered = {s.key for s in all_stickers}
+    uncovered = sorted(set(questions) - covered)
+    if uncovered:
+        raise ComposeError("这些题没贴上（禁止留空）：" + ", ".join(uncovered))
+
+    # ---- 成品 PDF：和 PNG 放在同一个输出目录 ----
+    pdf_path = os.path.join(out_dir, "homework-filled.pdf")
+    try:
+        rendered[0].save(pdf_path, "PDF", save_all=True, append_images=rendered[1:], resolution=dpi)
+    except Exception as e:   # PDF 只是附加产物，失败不该让整轮白跑
+        warnings.append(f"成品 PDF 生成失败：{e}")
+        pdf_path = None
+    if pdf_path:
+        log("[PDF] %s" % os.path.abspath(pdf_path))
+
+    # ---- 预览图：缩小方便快速翻看，不参与任何判定 ----
+    preview_dir = os.path.join(out_dir, "preview")
+    os.makedirs(preview_dir, exist_ok=True)
+    for i, img in enumerate(rendered, start=1):
+        thumb = img.copy()
+        thumb.thumbnail((1000, 1400), Image.LANCZOS)
+        thumb.save(os.path.join(preview_dir, f"page-{i}.jpg"), quality=88)
+    log("[预览] %s（%d 张）" % (os.path.abspath(preview_dir), len(rendered)))
+
+    placement = {
+        "seed": seed,
+        "dpi": dpi,
+        "glyph_root": os.path.abspath(glyph_root),
+        "glyph_counts": counts,
+        "glyph_letters_on_disk": on_disk,
+        "glyph_letters_used": used_letters,
+        "layout_source": layout.get("source"),
+        "answer_source_model": answer_data.get("model"),
+        "answers_source": os.path.abspath("answer.json"),
+        "totals": {
+            "questions": len(questions),
+            "questions_covered": len(covered),
+            "stickers": len(all_stickers),
+            "easy_wrong_questions": sum(1 for v in records.values() if v.get("easy_wrong")),
+            "multi_questions": sum(1 for v in records.values() if v.get("multi")),
+        },
+        "outputs": {
+            "pages": {str(k): v for k, v in per_page_summary.items()},
+            "pdf": os.path.abspath(pdf_path) if pdf_path else None,
+            "preview_dir": os.path.abspath(preview_dir),
+        },
+        "stickers": [s.as_dict() for s in all_stickers],
+        "warnings": warnings,
+    }
+    placement_path = os.path.join(out_dir, "placement.json")
+    with open(placement_path, "w", encoding="utf-8") as f:
+        json.dump(placement, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    log("[记录] %s" % os.path.abspath(placement_path))
+    return placement

@@ -1,0 +1,558 @@
+{
+ "source": "F.png",
+ "size": [
+  2048,
+  1536
+ ],
+ "count": 33,
+ "params": {
+  "alpha_th": 16,
+  "min_area": 100,
+  "gap_ratio": 0.65,
+  "min_w": 40,
+  "min_h": 60,
+  "max_h_ratio": 1.75,
+  "max_w_ratio": 1.8,
+  "row_cover_min": 0.8
+ },
+ "mode": "纯 alpha 掩膜 + 8 连通域归组；裁剪直接取自原图 RGBA（不二值化、不形态学、不删横线）",
+ "expected_bars": 2,
+ "w_range": [
+  68,
+  137
+ ],
+ "h_range": [
+  113,
+  301
+ ],
+ "items": [
+  {
+   "file": "F_01.png",
+   "w": 83,
+   "h": 156,
+   "ink": 1222,
+   "src_bbox": [
+    177,
+    88,
+    260,
+    244
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_02.png",
+   "w": 74,
+   "h": 113,
+   "ink": 995,
+   "src_bbox": [
+    467,
+    66,
+    541,
+    179
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_03.png",
+   "w": 73,
+   "h": 180,
+   "ink": 1409,
+   "src_bbox": [
+    715,
+    60,
+    788,
+    240
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_04.png",
+   "w": 99,
+   "h": 169,
+   "ink": 2221,
+   "src_bbox": [
+    976,
+    68,
+    1075,
+    237
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_05.png",
+   "w": 77,
+   "h": 183,
+   "ink": 1329,
+   "src_bbox": [
+    1306,
+    81,
+    1383,
+    264
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_06.png",
+   "w": 98,
+   "h": 229,
+   "ink": 1752,
+   "src_bbox": [
+    1565,
+    127,
+    1663,
+    356
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_07.png",
+   "w": 90,
+   "h": 179,
+   "ink": 1815,
+   "src_bbox": [
+    475,
+    231,
+    565,
+    410
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_08.png",
+   "w": 100,
+   "h": 133,
+   "ink": 1209,
+   "src_bbox": [
+    723,
+    293,
+    823,
+    426
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_09.png",
+   "w": 82,
+   "h": 179,
+   "ink": 2215,
+   "src_bbox": [
+    985,
+    319,
+    1067,
+    498
+   ],
+   "bars": 3,
+   "bar_source": "peak",
+   "span_bands": 2,
+   "peak_bands": 3
+  },
+  {
+   "file": "F_10.png",
+   "w": 92,
+   "h": 170,
+   "ink": 1801,
+   "src_bbox": [
+    1306,
+    297,
+    1398,
+    467
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_11.png",
+   "w": 87,
+   "h": 182,
+   "ink": 2002,
+   "src_bbox": [
+    178,
+    366,
+    265,
+    548
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_12.png",
+   "w": 103,
+   "h": 205,
+   "ink": 1929,
+   "src_bbox": [
+    1876,
+    405,
+    1979,
+    610
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_13.png",
+   "w": 84,
+   "h": 177,
+   "ink": 1564,
+   "src_bbox": [
+    498,
+    510,
+    582,
+    687
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_14.png",
+   "w": 82,
+   "h": 196,
+   "ink": 2475,
+   "src_bbox": [
+    752,
+    506,
+    834,
+    702
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_15.png",
+   "w": 95,
+   "h": 237,
+   "ink": 1878,
+   "src_bbox": [
+    1578,
+    425,
+    1673,
+    662
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_16.png",
+   "w": 75,
+   "h": 202,
+   "ink": 2619,
+   "src_bbox": [
+    274,
+    630,
+    349,
+    832
+   ],
+   "bars": 3,
+   "bar_source": "span",
+   "span_bands": 3,
+   "peak_bands": 3
+  },
+  {
+   "file": "F_17.png",
+   "w": 68,
+   "h": 184,
+   "ink": 1764,
+   "src_bbox": [
+    1107,
+    595,
+    1175,
+    779
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_18.png",
+   "w": 106,
+   "h": 250,
+   "ink": 2089,
+   "src_bbox": [
+    1579,
+    697,
+    1685,
+    947
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_19.png",
+   "w": 119,
+   "h": 243,
+   "ink": 1815,
+   "src_bbox": [
+    1878,
+    693,
+    1997,
+    936
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_20.png",
+   "w": 114,
+   "h": 202,
+   "ink": 3113,
+   "src_bbox": [
+    783,
+    810,
+    897,
+    1012
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_21.png",
+   "w": 91,
+   "h": 183,
+   "ink": 1712,
+   "src_bbox": [
+    1056,
+    852,
+    1147,
+    1035
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_22.png",
+   "w": 84,
+   "h": 224,
+   "ink": 2383,
+   "src_bbox": [
+    230,
+    895,
+    314,
+    1119
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_23.png",
+   "w": 79,
+   "h": 190,
+   "ink": 1730,
+   "src_bbox": [
+    536,
+    1063,
+    615,
+    1253
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_24.png",
+   "w": 80,
+   "h": 164,
+   "ink": 1621,
+   "src_bbox": [
+    807,
+    1106,
+    887,
+    1270
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_25.png",
+   "w": 79,
+   "h": 157,
+   "ink": 1253,
+   "src_bbox": [
+    1080,
+    1111,
+    1159,
+    1268
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_26.png",
+   "w": 118,
+   "h": 301,
+   "ink": 2999,
+   "src_bbox": [
+    1593,
+    1018,
+    1711,
+    1319
+   ],
+   "bars": 3,
+   "bar_source": "span",
+   "span_bands": 3,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_27.png",
+   "w": 106,
+   "h": 262,
+   "ink": 2970,
+   "src_bbox": [
+    1905,
+    1020,
+    2011,
+    1282
+   ],
+   "bars": 2,
+   "bar_source": "peak",
+   "span_bands": 1,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_28.png",
+   "w": 86,
+   "h": 153,
+   "ink": 2711,
+   "src_bbox": [
+    246,
+    1197,
+    332,
+    1350
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_29.png",
+   "w": 79,
+   "h": 178,
+   "ink": 1562,
+   "src_bbox": [
+    598,
+    1289,
+    677,
+    1467
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_30.png",
+   "w": 110,
+   "h": 142,
+   "ink": 1508,
+   "src_bbox": [
+    854,
+    1337,
+    964,
+    1479
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_31.png",
+   "w": 87,
+   "h": 191,
+   "ink": 2053,
+   "src_bbox": [
+    1120,
+    1313,
+    1207,
+    1504
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 2
+  },
+  {
+   "file": "F_32.png",
+   "w": 118,
+   "h": 217,
+   "ink": 2065,
+   "src_bbox": [
+    1667,
+    1285,
+    1785,
+    1502
+   ],
+   "bars": 2,
+   "bar_source": "span",
+   "span_bands": 2,
+   "peak_bands": 1
+  },
+  {
+   "file": "F_33.png",
+   "w": 137,
+   "h": 129,
+   "ink": 2731,
+   "src_bbox": [
+    292,
+    1407,
+    429,
+    1536
+   ],
+   "bars": 2,
+   "bar_source": "peak",
+   "span_bands": 1,
+   "peak_bands": 2
+  }
+ ]
+}

@@ -1,0 +1,36 @@
+# ---- 本机私有配置：一律不进仓库 ----
+config.json
+config.local.json
+.env
+.env.*
+!.env.example
+
+# ---- 密钥类文件 ----
+*.key
+*.pem
+secrets.json
+
+# ---- 生成物（按日期分目录，全部忽略）----
+pages/
+out/
+layout.json
+
+# ---- Python ----
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ---- 编辑器/系统 ----
+.DS_Store
+.idea/
+.vscode/
+
+# ---- 题目源 / 成品 PDF：一律不入库 ----
+# 卷子可能是别人的、成品动辄上百 MB，都不该进仓库
+*.pdf
+
+# ---- 其它中间件 ----
+*.bak
+*.tmp
+~$*

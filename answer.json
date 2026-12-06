@@ -1,0 +1,639 @@
+{
+  "source": "sample.pdf",
+  "generated_at": "2026-12-06T11:40:44+08:00",
+  "provider": "local-openai-compatible",
+  "model": "deepseek/deepseek-flash",
+  "page_size": [
+    595.3,
+    841.9
+  ],
+  "rules": "每题必答；error_rate > 0.75 视为易错题并贴易错项，否则贴正确答案；多选按字母逐个拼贴",
+  "llm": {
+    "calls": 1,
+    "stage": "generate_answers.py（每题一次？否：单次批量调用）",
+    "provider": "local-openai-compatible",
+    "model": "deepseek/deepseek-flash",
+    "prompt_path": "prompts/answer_prompt.md",
+    "prompt_sha256": "4dcf235437149cd348c142c1595db01ec29a7e474b82615a5d869c0721437152",
+    "prompt_sha256_source": "runtime",
+    "http_status": 200,
+    "elapsed_s": 46.25,
+    "usage": {
+      "prompt_tokens": 3626,
+      "completion_tokens": 12827,
+      "total_tokens": 16453,
+      "prompt_tokens_details": {
+        "cached_tokens": 3456
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 10359
+      },
+      "prompt_cache_hit_tokens": 3456,
+      "prompt_cache_miss_tokens": 170
+    },
+    "response_id": "284c5010-0a46-4c70-827e-a60e1bd9795a",
+    "temperature": 0.0
+  },
+  "questions": {
+    "p1-41": {
+      "page": 1,
+      "number": "41",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.35,
+      "answer": "B"
+    },
+    "p1-42": {
+      "page": 1,
+      "number": "42",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": true,
+      "wrong_answer": "B",
+      "error_rate": 0.78,
+      "answer": "B"
+    },
+    "p1-43": {
+      "page": 1,
+      "number": "43",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.18,
+      "answer": "C"
+    },
+    "p1-44": {
+      "page": 1,
+      "number": "44",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.25,
+      "answer": "A"
+    },
+    "p1-45": {
+      "page": 1,
+      "number": "45",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "D"
+    },
+    "p1-46": {
+      "page": 1,
+      "number": "46",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.12,
+      "answer": "C"
+    },
+    "p1-47": {
+      "page": 1,
+      "number": "47",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "B"
+    },
+    "p1-48": {
+      "page": 1,
+      "number": "48",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.16,
+      "answer": "A"
+    },
+    "p1-49": {
+      "page": 1,
+      "number": "49",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.08,
+      "answer": "B"
+    },
+    "p1-50": {
+      "page": 1,
+      "number": "50",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.14,
+      "answer": "C"
+    },
+    "p2-41": {
+      "page": 2,
+      "number": "41",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.28,
+      "answer": "B"
+    },
+    "p2-51": {
+      "page": 2,
+      "number": "51",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "A"
+    },
+    "p2-52": {
+      "page": 2,
+      "number": "52",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "D"
+    },
+    "p2-53": {
+      "page": 2,
+      "number": "53",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.26,
+      "answer": "B"
+    },
+    "p2-54": {
+      "page": 2,
+      "number": "54",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.18,
+      "answer": "A"
+    },
+    "p2-55": {
+      "page": 2,
+      "number": "55",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p3-42": {
+      "page": 3,
+      "number": "42",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.25,
+      "answer": "A"
+    },
+    "p3-43": {
+      "page": 3,
+      "number": "43",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "D"
+    },
+    "p3-44": {
+      "page": 3,
+      "number": "44",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "A"
+    },
+    "p3-45": {
+      "page": 3,
+      "number": "45",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "B"
+    },
+    "p3-46": {
+      "page": 3,
+      "number": "46",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.55,
+      "answer": "C"
+    },
+    "p3-47": {
+      "page": 3,
+      "number": "47",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.52,
+      "answer": "D"
+    },
+    "p3-48": {
+      "page": 3,
+      "number": "48",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.28,
+      "answer": "B"
+    },
+    "p3-49": {
+      "page": 3,
+      "number": "49",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.32,
+      "answer": "D"
+    },
+    "p3-50": {
+      "page": 3,
+      "number": "50",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.3,
+      "answer": "C"
+    },
+    "p3-51": {
+      "page": 3,
+      "number": "51",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p3-52": {
+      "page": 3,
+      "number": "52",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "A"
+    },
+    "p3-53": {
+      "page": 3,
+      "number": "53",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": true,
+      "wrong_answer": "C",
+      "error_rate": 0.82,
+      "answer": "C"
+    },
+    "p3-54": {
+      "page": 3,
+      "number": "54",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.55,
+      "answer": "D"
+    },
+    "p3-55": {
+      "page": 3,
+      "number": "55",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.16,
+      "answer": "C"
+    },
+    "p4-41": {
+      "page": 4,
+      "number": "41",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.05,
+      "answer": "A"
+    },
+    "p4-42": {
+      "page": 4,
+      "number": "42",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.12,
+      "answer": "B"
+    },
+    "p4-43": {
+      "page": 4,
+      "number": "43",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "A"
+    },
+    "p4-44": {
+      "page": 4,
+      "number": "44",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "C"
+    },
+    "p4-45": {
+      "page": 4,
+      "number": "45",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.25,
+      "answer": "D"
+    },
+    "p4-46": {
+      "page": 4,
+      "number": "46",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "C"
+    },
+    "p4-47": {
+      "page": 4,
+      "number": "47",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "B"
+    },
+    "p4-48": {
+      "page": 4,
+      "number": "48",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.38,
+      "answer": "D"
+    },
+    "p4-49": {
+      "page": 4,
+      "number": "49",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.15,
+      "answer": "B"
+    },
+    "p4-50": {
+      "page": 4,
+      "number": "50",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p4-51": {
+      "page": 4,
+      "number": "51",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p4-52": {
+      "page": 4,
+      "number": "52",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.5,
+      "answer": "D"
+    },
+    "p4-53": {
+      "page": 4,
+      "number": "53",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "A"
+    },
+    "p4-54": {
+      "page": 4,
+      "number": "54",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.15,
+      "answer": "A"
+    },
+    "p4-55": {
+      "page": 4,
+      "number": "55",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.15,
+      "answer": "C"
+    },
+    "p5-21": {
+      "page": 5,
+      "number": "21",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.05,
+      "answer": "A"
+    },
+    "p5-22": {
+      "page": 5,
+      "number": "22",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.08,
+      "answer": "C"
+    },
+    "p5-23": {
+      "page": 5,
+      "number": "23",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.28,
+      "answer": "A"
+    },
+    "p5-24": {
+      "page": 5,
+      "number": "24",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.15,
+      "answer": "B"
+    },
+    "p5-25": {
+      "page": 5,
+      "number": "25",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.42,
+      "answer": "D"
+    },
+    "p5-26": {
+      "page": 5,
+      "number": "26",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p6-27": {
+      "page": 6,
+      "number": "27",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.2,
+      "answer": "C"
+    },
+    "p6-28": {
+      "page": 6,
+      "number": "28",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.68,
+      "answer": "D"
+    },
+    "p6-29": {
+      "page": 6,
+      "number": "29",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.22,
+      "answer": "B"
+    },
+    "p6-30": {
+      "page": 6,
+      "number": "30",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.38,
+      "answer": "B"
+    },
+    "p6-31": {
+      "page": 6,
+      "number": "31",
+      "correct": "C",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.25,
+      "answer": "C"
+    },
+    "p6-32": {
+      "page": 6,
+      "number": "32",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.1,
+      "answer": "A"
+    },
+    "p6-33": {
+      "page": 6,
+      "number": "33",
+      "correct": "D",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.3,
+      "answer": "D"
+    },
+    "p6-34": {
+      "page": 6,
+      "number": "34",
+      "correct": "A",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.4,
+      "answer": "A"
+    },
+    "p6-35": {
+      "page": 6,
+      "number": "35",
+      "correct": "B",
+      "multi": false,
+      "easy_wrong": false,
+      "wrong_answer": null,
+      "error_rate": 0.25,
+      "answer": "B"
+    }
+  }
+}
