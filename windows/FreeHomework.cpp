@@ -742,7 +742,7 @@ static void Paint(HDC hdc, int physW, int physH) {
     // 右上角：版本胶囊 + 当前 DPI（方便用户与排障确认）
     {
         wchar_t chipBuf[128];
-        _snwprintf(chipBuf, 128, L"v1.0.1 · x64 · %d%% (%d dpi)", (int)(g_dpi * 100.0 / 96.0 + 0.5), g_dpi);
+        _snwprintf(chipBuf, 128, L"v1.0.2 · x64 · %d%% (%d dpi)", (int)(g_dpi * 100.0 / 96.0 + 0.5), g_dpi);
         wstring chip = chipBuf;
         RectF m;
         g.MeasureString(chip.c_str(), (INT)chip.size(), f_small, PointF(0, 0), &m);
