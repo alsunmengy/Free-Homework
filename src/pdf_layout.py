@@ -4,6 +4,9 @@
 `pdftotext -bbox-layout` 直接给出每个 word 的矩形。猜位置没有意义。
 
 只支持有文本层的 PDF。扫描件/照片没有文本层 → 这里会明确报错，提示先 OCR（本项目不做 OCR）。
+
+后端：poppler 存在时用 `pdftotext`/`pdftoppm`；不存在时（Windows 绿色包）自动改走
+PyMuPDF——两者返回的 word 矩形是同一套坐标系（pt、左上角原点），所以下游不需要区分。
 """
 from __future__ import annotations
 
@@ -11,6 +14,8 @@ import os
 import re
 import subprocess
 import tempfile
+
+from . import pdfio
 
 WORD_RE = re.compile(
     r'<word xMin="([\d.\-]+)" yMin="([\d.\-]+)" xMax="([\d.\-]+)" yMax="([\d.\-]+)">(.*?)</word>',
@@ -38,24 +43,10 @@ def extract_words(pdf: str) -> tuple[list[tuple], tuple[float, float]]:
     """返回 ([(page, xMin, yMin, xMax, yMax, text)], (page_w, page_h))"""
     if not os.path.isfile(pdf):
         raise LayoutError(f"PDF 不存在: {pdf}")
-    with tempfile.TemporaryDirectory() as tmp:
-        html_path = os.path.join(tmp, "bbox.html")
-        # 注意：本机 poppler 的 `pdftotext -bbox-layout f.pdf -`（写 stdout）会返回 1，
-        # 必须先落临时文件再读。
-        _run(["pdftotext", "-bbox-layout", pdf, html_path])
-        with open(html_path, encoding="utf-8", errors="replace") as f:
-            html = f.read()
-
-    words, page_no, size = [], 0, (595.3, 841.9)
-    for chunk in html.split("<page ")[1:]:
-        m = PAGE_RE.match("<page " + chunk)
-        if m:
-            size = (float(m.group(1)), float(m.group(2)))
-        page_no += 1
-        for w in WORD_RE.finditer(chunk):
-            x0, y0, x1, y1 = (float(w.group(i)) for i in range(1, 5))
-            text = re.sub(r"\s+", "", w.group(5))
-            words.append((page_no, x0, y0, x1, y1, text))
+    try:
+        words, size = pdfio.words(pdf)
+    except pdfio.PDFError as e:
+        raise LayoutError(str(e)) from e
     if not words:
         raise LayoutError(
             f"{pdf} 没有文本层（扫描件/照片）。本项目只支持有文本层的 PDF，"
@@ -71,17 +62,15 @@ def measure_ink_left(pdf: str, pages: set[int], dpi: int = 150) -> dict[int, tup
     直接拿它当真边界会压到题号。这里把页面按低 DPI 渲染，在题号行带里找最左边的
     深色像素列，换算回 pt。
     """
-    from PIL import Image
-
     scale = dpi / 72.0
     result: dict[int, tuple] = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for page in sorted(pages):
-            prefix = os.path.join(tmp, f"p{page}")
-            _run(["pdftoppm", "-r", str(dpi), "-gray", "-png", "-f", str(page), "-l", str(page), pdf, prefix])
-            path = f"{prefix}-{page}.png"
-            if os.path.exists(path):
-                result[page] = (Image.open(path).convert("L"), scale)
+    for page in sorted(pages):
+        try:
+            im = pdfio.render_gray(pdf, page, dpi)
+        except pdfio.PDFError as e:
+            raise LayoutError(str(e)) from e
+        if im is not None:
+            result[page] = (im, scale)
     return result
 
 

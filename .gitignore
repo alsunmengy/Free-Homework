@@ -34,3 +34,7 @@ venv/
 *.bak
 *.tmp
 ~$*
+
+# ---- Windows 构建产物（exe/绿色包/下载缓存，都不入库）----
+dist/
+build/windows-cache/

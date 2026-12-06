@@ -29,16 +29,24 @@ from src import answers as answers_mod    # noqa: E402
 from src import config as config_mod      # noqa: E402
 from src import llm as llm_mod            # noqa: E402
 from src import paths                     # noqa: E402
+from src import pdfio                     # noqa: E402
 
 
 def pdf_text(pdf: str) -> str:
+    """整卷文本。有 poppler 用 pdftotext -layout（原有行为），没有就用 PyMuPDF。"""
+    if pdfio.has_poppler():
+        try:
+            r = subprocess.run(["pdftotext", "-layout", pdf, "-"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", check=True)
+        except FileNotFoundError:
+            sys.exit("缺少 pdftotext（poppler-utils）")
+        except subprocess.CalledProcessError as e:
+            sys.exit(f"pdftotext 失败：{(e.stderr or '').strip()[:300]}")
+        return r.stdout
     try:
-        r = subprocess.run(["pdftotext", "-layout", pdf, "-"], capture_output=True, text=True, check=True)
-    except FileNotFoundError:
-        sys.exit("缺少 pdftotext（poppler-utils）")
-    except subprocess.CalledProcessError as e:
-        sys.exit(f"pdftotext 失败：{e.stderr.strip()[:300]}")
-    return r.stdout
+        return pdfio.page_text(pdf)
+    except pdfio.PDFError as e:
+        sys.exit(f"读取 PDF 文本失败：{e}")
 
 
 def extract_json(text: str) -> dict:

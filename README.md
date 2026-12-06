@@ -413,3 +413,127 @@ cp /你的/卷子.pdf .                         # 文本层 PDF，名字随意
 
 - `answer.json` 里的 `source` / `prompt_path` 只作溯源记录，发布时已改成相对路径（不含本机绝对路径）。
 - `Answer/*/meta.json` 的 `source` 同样只记源文件名，不含中转站账号路径。
+
+---
+
+## 13. Windows：构建与使用（双击即用的 exe）
+
+把整套流程做成 Windows 程序：**双击 `FreeHomework.exe` 就能用，用户机器上不需要装 Python、不需要编译器、不需要命令行。**
+
+![Windows 界面](docs/windows/ui-windows.png)
+
+### 13.1 形态选择：原生 GUI + 绿色包（不是单文件 exe）
+
+| 方案 | 代价 | 结论 |
+|---|---|---|
+| 单文件 exe（PyInstaller / Nuitka 打包 Python） | 需要能跑 Windows 版打包器；Pillow + PyMuPDF + 内嵌解释器塞进一个 PE，首次启动解压到临时目录，杀软误报率高，体积 200 MB+ | 放弃 |
+| **原生 Win32 GUI（C++）+ 同目录内嵌 Python 运行时** | 一个 874 KB 的 exe + 一个 133 MB 的绿色目录 | **采用** |
+
+理由：界面是纯原生 Win32 + GDI+ 自绘（无 Qt/Electron/WebView），启动 <200 ms；
+业务逻辑仍在 Python 里（`app/` 目录），依赖 **Python embeddable 包 + win_amd64 wheel**，
+解压即用、不写注册表、不装任何东西。整个目录拷走就能跑。
+
+```
+dist/FreeHomework-Windows-x64/          ← 整包拷给用户
+├── FreeHomework.exe                    # 874 KB 原生 GUI（PE32+ x86-64，无控制台）
+├── runtime/                            # Python 3.11 embeddable + Pillow + PyMuPDF
+│   ├── python.exe / python311.dll …
+│   ├── python311._pth                  # 让内嵌解释器认识 Lib\site-packages
+│   └── Lib/site-packages/{PIL,pymupdf,…}
+├── app/                                # 业务代码（与仓库同源）
+│   ├── src/ tools/ prompts/ Answer/    # 贴图、字形库、提示词
+│   └── config.example.json
+├── fonts/                              # 霞鹜文楷（界面字体，OFL）
+├── out/                                # 默认输出目录（界面里可改）
+└── README-Windows.txt                  # 给用户看的三步说明
+```
+
+**为什么不把 Python 编进 exe**：交叉编译机是 Linux，把 CPython + C 扩展静态编进 PE
+需要 MSVC 工具链和整套 Windows 版依赖，成本远高于收益；而「绿色目录 + 同名 exe」
+对用户来说体验一样是双击即用。
+
+### 13.2 构建（Linux 交叉编译，一条命令）
+
+```bash
+sudo apt install mingw-w64            # x86_64-w64-mingw32-g++ / windres
+./tools/build_windows.sh              # 产出 dist/FreeHomework-Windows-x64/ 与 .zip
+```
+
+脚本做的事（`tools/build_windows.sh`，6 步，全部可复跑）：
+
+| 步骤 | 内容 |
+|---|---|
+| 0 | 检查 `x86_64-w64-mingw32-g++` / `windres` / `curl` / `unzip`，缺哪个直接报名字 |
+| 1 | 下载 Python 3.11.9 embeddable amd64 包（华为云镜像，失败回退 python.org）解到 `runtime/` |
+| 2 | `pip download --platform win_amd64 --python-version 3.11` 拉 `pymupdf` + `pillow` 的 win_amd64 wheel，解压进 `runtime/Lib/site-packages` |
+| 3 | 拷 `src/ tools/ prompts/ Answer/` 到 `app/`，**剥掉** `config.local.json` / `.env` / `answer.json` / `__pycache__` |
+| 4 | 打包霞鹜文楷（本机没有就警告并退回系统字体，不中断构建） |
+| 5 | `windres` 编资源（图标 + 版本信息 + manifest），`g++ -municode -mwindows` 编 exe |
+| 6 | 写 `README-Windows.txt`，打 `dist/FreeHomework-Windows-x64.zip` |
+
+下载缓存放 `build/windows-cache/`（已 gitignore，删了会自动重下）。
+Windows 侧不需要任何东西；如果想在 Windows 上重编 exe，用 MSYS2 的 mingw-w64 跑同一条命令即可。
+
+### 13.3 界面（参考 guanmo-ai/ui-moments 的视觉语言）
+
+| 参考站的做法 | 本项目的实现 |
+|---|---|
+| 近黑底 `#0b0b0c`、卡片 `#16161a` | 同一套色值，竖向微渐变 + 顶部一圈微光 |
+| 1px 头发丝描边（`rgb(250 250 250 / .09)`） | `Pen(Color(33,33,37), 1.0)` 描边，不用阴影 |
+| 大圆角（卡片 16px、按钮胶囊 999px） | `GDI+ GraphicsPath` 圆弧：卡片 16px，按钮 `h/2` 胶囊 |
+| 等宽小标签带字距（eyebrow） | `DrawEyebrow()` 逐字画 + 1.6px 字距，`LXGW WenKai Mono` 11px |
+| 黑白灰三级文字（`#fafafa` / `#c8c8cd` / `#96969d`） | 同三级；按钮主色白底黑字（`#fafafa` on `#0b0b0c`） |
+| 五列卡片画廊 | 四块卡片：`01 输入` / `02 进度与日志` / `03 API 设置` / `04 运行` |
+
+界面按 **1080×720 逻辑像素**排版，绘制时统一 `ScaleTransform(dpi/96)`，所以 125%/150% 缩放下
+文字与圆角都是矢量放大，不会糊。标题栏用 `DwmSetWindowAttribute(20)` 请求深色。
+
+能做的事：选 PDF（按钮或拖拽进窗口）、选输出根目录、填随机种子、填 base_url/model/API key、
+看 5 步进度条与实时日志（滚轮翻历史）、`打开产物目录`、`停止`。
+key 输入框默认显示为圆点，右侧 `显示` 按钮可临时明文。
+
+### 13.4 key 处理（硬约束）
+
+1. **不编进 exe**：`FreeHomework.exe` 里没有任何 key 字面量，也没有读 key 的编译期常量。
+2. **不写进仓库/产物**：仓库 `.gitignore` 已排除 `config.local.json` / `.env` / `*.key`；
+   构建脚本第 3 步显式 `rm` 掉打包目录里的私有配置。
+3. **存哪里**：界面输入后 `CryptProtectData`（Windows DPAPI，当前用户作用域）加密写入
+   `%APPDATA%\FreeHomework\key.bin`。换 Windows 账户或换机器都解不开。
+4. **怎么用**：只在启动子进程时通过**环境变量** `HOMEWORK_LLM_API_KEY` 传给 Python，
+   子进程环境块用完 `SecureZeroMemory` 抹掉；不落明文文件、不进日志。
+5. **自检**：`python3 tools/scan_for_secrets.py` —— 把环境变量/`~/.bashrc` 里的真实 key
+   当查找串，对整个仓库（含 `dist/` 的 exe 与 zip）做二进制精确子串搜索，要求 0 命中。
+
+### 13.5 Windows 侧没有任何 bash / poppler 依赖
+
+原流程用 `pdftoppm` / `pdftotext`（poppler-utils），Windows 用户机器上不可能有。
+新增 `src/pdfio.py` 做双后端：
+
+| 后端 | 何时使用 | 说明 |
+|---|---|---|
+| poppler（`pdftotext`/`pdftoppm`） | Linux 上有就用 | 保持原有行为一字不变 |
+| PyMuPDF | 没有 poppler 时（Windows 绿色包） | `page.get_text("words")` 与 `pdftotext -bbox-layout` 同为 pt、左上角原点坐标系 |
+
+两种后端在 `sample.pdf` 上产出的 `layout.json` **完全一致**（60 个题号、bbox 逐个相同、
+`num_left` 相同），所以贴图位置不会因平台漂移。`FH_PDF_BACKEND=pymupdf` 可强制指定后端。
+
+### 13.6 与命令行版的关系
+
+`run.sh` 保留不变（Linux/macOS 继续用它）。Windows GUI 走的是 `tools/gui_run.py`，
+5 个步骤与 `run.sh` 一一对应，区别只有：
+
+1. 用 `src/pdfio.py` 渲染，不再调 `pdftoppm`；
+2. `layout.json` / `answer.json` 写进**本次输出目录**，不再污染程序目录；
+3. 向 GUI 输出结构化的 `@@STEP|@@PROGRESS|@@DONE|@@ERROR` 行。
+
+日期目录规则完全相同：`out/<YYYY-MM-DD_HHMM>/`，同一分钟第二次运行自动加 `-2` 后缀，
+所以历史产物永远不会混在一起。
+
+### 13.7 可以单独跑的辅助脚本
+
+```bash
+python3 tools/gui_run.py --pdf 卷子.pdf --out-root ./out --seed 2026     # 完整流程（GUI 用的就是它）
+python3 tools/render_pages.py 卷子.pdf pages 400                        # 只渲染页面
+python3 tools/mock_llm_server.py --port 8791                           # 假 LLM（测试不烧 token）
+python3 tools/scan_for_secrets.py                                      # key 泄漏自检
+```
