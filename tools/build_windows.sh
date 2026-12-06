@@ -27,7 +27,8 @@ PYVER="3.11.9"
 PY_EMBED="python-$PYVER-embed-amd64.zip"
 PY_MIRROR="${FH_PY_MIRROR:-https://mirrors.huaweicloud.com/python/$PYVER}"
 PIP_INDEX="${FH_PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}"
-PY_PKGS=("pymupdf==1.25.5" "pillow==13.0.0")
+# numpy 是拆字算法（src/glyphcut.py）的依赖；不带 scipy（用 numpy 实现等价算法，省 40MB）
+PY_PKGS=("pymupdf==1.25.5" "pillow==13.0.0" "numpy==1.26.4")
 
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31m[失败] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -130,7 +131,8 @@ x86_64-w64-mingw32-g++ -std=c++17 -O2 -municode -mwindows \
   -DUNICODE -D_UNICODE -Wno-cast-function-type \
   windows/FreeHomework.cpp "$OBJ" -o "$DIST/FreeHomework.exe" \
   -lgdiplus -lole32 -luuid -lshell32 -lcomdlg32 -lcrypt32 -lcomctl32 \
-  -static-libgcc -static-libstdc++
+  -static-libgcc -static-libstdc++ \
+  -Wl,--no-insert-timestamp    # 去掉 PE 时间戳：同源码同输入 → 逐字节相同的 exe（可复现）
 file "$DIST/FreeHomework.exe"
 ls -lh "$DIST/FreeHomework.exe"
 
@@ -140,7 +142,7 @@ cat > "$DIST/README-Windows.txt" <<'TXT'
 Free Homework · Windows 版
 ==========================
 
-双击 FreeHomework.exe 即可，不需要装 Python、不需要命令行。
+双击 FreeHomework.exe 即可，不需要装 Python、不需要命令行、不需要编译器。
 
 第一次使用
 ----------
@@ -154,11 +156,28 @@ Free Homework · Windows 版
 4. 跑完点「打开产物目录」：每次都会新建一个「日期_时分」文件夹，
    里面是 page-N.png（400DPI 成品页）、homework-filled.pdf、preview/。
 
+换成自己的手写体
+----------------
+1. 右下角点「手写体 / 字形素材…」。
+2. 点「选择图片…」，选你自己的透明底 PNG（RGBA）。可以选多张。
+   最省事的命名：A.png、B.png、C.png、D.png、E.png、F.png（按字母）。
+   选多张时，界面上把对应字母点亮，或用这个命名让程序自己认。
+3. 点「拆分并应用」。程序会：
+   - 按 alpha>16 找连通域 → 按几何邻近归组成字母 → 直接从原图裁 PNG；
+   - 对 E/F 做横杠校验（E 要 3 条、F 要 2 条，且上横必须在顶部区域）；
+   - 粘连块先按投影谷值切，切不开整块剔除。
+4. 拆出来的字形会显示在「拆出的字形」里（滚轮翻页），
+   「剔除清单」会列出没通过的块：源图坐标 + 原因。
+5. 不满意点「恢复内置默认」即可回到自带字形。
+
+★ 素材要求：字与字之间要留白。整行字贴在一起会被判成一个大块随后剔除，
+  程序会明确报错并保留原字形，不会静默生成坏字。
+
 目录说明
 --------
 FreeHomework.exe   界面程序（原生 Win32 自绘，无控制台窗口）
-runtime\           内嵌 Python 3.11 运行时 + Pillow + PyMuPDF
-app\               业务脚本、提示词、手写字形库
+runtime\           内嵌 Python 3.11 + Pillow + PyMuPDF + numpy
+app\               业务脚本、提示词、内置手写字形库
 fonts\             界面字体（霞鹜文楷，OFL 许可）
 out\               默认输出目录（可以在界面里改）
 
@@ -166,6 +185,12 @@ out\               默认输出目录（可以在界面里改）
 ------------------------
 勾选「跳过模型」，程序会直接用 PDF 同目录下的 answer.json，
 适合已经跑过一次、只想重贴图的情况（0 次模型调用）。
+
+多分辨率 / 多缩放看界面
+------------------------
+双击「生成多分辨率截图.bat」会在 dpi-shots\ 里生成 18 张
+（1920x1080 / 2560x1440 / 3840x2160 × 100%~250%）界面渲染图，
+每张旁边有同名 .txt 记录实际出图尺寸与 DPI。
 
 只可自怡悦，不堪持赠君。
 本项目开源，不卖货：https://github.com/alsunmengy/Free-Homework

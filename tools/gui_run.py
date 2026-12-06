@@ -28,6 +28,14 @@ import subprocess
 import sys
 import time
 
+import sys as _sys
+# 控制台编码兜底：Windows 上 python.exe 的控制台可能是 gbk/cp1252，打印中文会炸
+for _s in (_sys.stdout, _sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
@@ -52,7 +60,16 @@ def progress(pct: int) -> None:
 
 
 def run_child(args: list[str], env: dict | None = None) -> int:
-    """跑一个 tools/*.py 子进程，把它的输出原样转发（同时保留 @@ 行）。"""
+    """跑一个 tools/*.py 子进程，把它的输出原样转发（同时保留 @@ 行）。
+
+    注意：子进程必须显式给 PYTHONIOENCODING=utf-8。
+    中文 Windows 的控制台默认 GBK，脚本里打印 "✓" 这类字符会直接
+    UnicodeEncodeError 把校验步骤打挂（已在真机上踩到）。
+    """
+    if env is None:
+        env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     cmd = [sys.executable, "-u"] + args
     say("$ " + " ".join(os.path.basename(a) if i == 1 else a for i, a in enumerate(cmd)))
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -62,6 +79,42 @@ def run_child(args: list[str], env: dict | None = None) -> int:
         sys.stdout.write(line if line.endswith("\n") else line + "\n")
         sys.stdout.flush()
     return proc.wait()
+
+
+def _user_glyph_root() -> str:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "FreeHomework", "glyphs")
+
+
+def resolve_glyph_root() -> tuple[str, str]:
+    """决定这次贴图用哪套字形。返回 (root, 说明)。
+
+    - 用户目录里没有字形 → 用包内 Answer/（默认）
+    - 有 → 在 %APPDATA%\FreeHomework\glyphs_merged 里做一份"用户覆盖 + 默认补齐"的合并集，
+      这样用户只换 E/F 也能跑，其它字母仍用内置的。
+    合并集是纯拷贝，不含任何用户隐私写入。
+    """
+    builtin = os.path.join(ROOT, "Answer")
+    user = _user_glyph_root()
+    if not os.path.isdir(user):
+        return builtin, "包内默认字形"
+    letters = [d for d in sorted(os.listdir(user))
+               if len(d) == 1 and d.isalpha() and d.isupper() and os.path.isdir(os.path.join(user, d))]
+    if not letters:
+        return builtin, "包内默认字形"
+    merged = os.path.join(os.path.dirname(user), "glyphs_merged")
+    shutil.rmtree(merged, ignore_errors=True)
+    os.makedirs(merged, exist_ok=True)
+    if os.path.isdir(builtin):
+        for d in sorted(os.listdir(builtin)):
+            src = os.path.join(builtin, d)
+            if len(d) == 1 and d.isupper() and os.path.isdir(src):
+                shutil.copytree(src, os.path.join(merged, d))
+    for d in letters:
+        dst = os.path.join(merged, d)
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(os.path.join(user, d), dst)
+    return merged, "用户自定义字形（%s）+ 内置补齐" % "、".join(letters)
 
 
 def main() -> int:
@@ -152,12 +205,14 @@ def main() -> int:
 
     # ---- 4/5 贴手写答案（纯脚本）----
     step(4, "贴手写答案（纯脚本，0 次模型调用）")
+    glyph_root, glyph_src = resolve_glyph_root()
+    say(f"[字形] 使用：{glyph_src} → {glyph_root}")
     cmd = [os.path.join(HERE, "compose.py"),
            "--layout", os.path.join(run_dir, "layout.json"),
            "--answers", answer_path,
            "--pages", pages_dir,
            "--out", run_dir,
-           "--glyphs", os.path.join(ROOT, "Answer"),
+           "--glyphs", glyph_root,
            "--dpi", str(dpi)]
     if args.seed is not None:
         cmd += ["--seed", str(args.seed)]

@@ -499,8 +499,10 @@ v1.0.1 直接把这一层拆掉，改成**物理像素直绘**：
 | 字号 | 字体在 `LoadFonts()` 里按 `px(逻辑字号 × dpi/96)` 直接造物理像素高（`UnitPixel`） | `LoadFonts()` |
 | 文字光栅化 | `TextRenderingHintClearTypeGridFit`；画布是 **32bpp DIB**（`CreateCompatibleBitmap` 常给 24bpp，会让 GDI+ 静默关掉 ClearType） | `Paint()` / `WM_PAINT` |
 | 边框/圆角 | 1.0px 描边 + 官方圆弧路径，按物理像素落点，不发虚 | `StrokeRound()` |
-| 最小尺寸 | `WM_GETMINMAXINFO` 按 DPI 换算 880×620 下限，防卡片互相压死 | `WndProc` |
-| 窗口初始尺寸 | 设计尺寸 1180×800 按 DPI 放大 → 夹到监视器工作区 → 保底最小；4K@100% 不顶满、1080p@150% 不超出 | `ComputeInitialSize()` |
+| 两套版式 | 标准版（边距 28、右栏 340、字号 26/15/13/12）需要 876×770 逻辑像素；紧凑版（18/300、22/14/12/11）只要 748×666。空间不够就自动切紧凑版 | `MakeMetrics()` / `SelectMetrics()` |
+| 最小尺寸 | `WM_GETMINMAXINFO` 用**紧凑版**下限（748×666 逻辑），所以小屏也能缩到不压字的尺寸 | `WndProc` |
+| 窗口初始尺寸 | 设计尺寸按 DPI 放大 → 夹到监视器工作区 → 保底最小；4K@100% 铺满、1080p@250% 允许超屏（宁可超出也不压字） | `ComputeInitialSize()` |
+| 文本防重叠 | `DrawText()` 先 `MeasureString` 实测：装不下按 ×0.94/0.88/0.82 换小字号（仍按 DPI 真实光栅化），最后才 `EllipsisCharacter` 截断，永不越过自己的矩形 | `DrawText()` / `ShrunkFont()` |
 | 字体 | `AddFontResourceExW(FR_PRIVATE\|FR_NOT_ENUM)` + `PrivateFontCollection::AddFontFile`，只用包内 `fonts/`，不写系统目录、不需要管理员；缺失时回退雅黑 | `RegisterPrivateFont()` |
 
 右上角胶囊会显示当前实际百分比与 DPI 值（例如 `v1.0.1 · x64 · 150% (144 dpi)`），
@@ -565,4 +567,107 @@ python3 tools/gui_run.py --pdf 卷子.pdf --out-root ./out --seed 2026     # 完
 python3 tools/render_pages.py 卷子.pdf pages 400                        # 只渲染页面
 python3 tools/mock_llm_server.py --port 8791                           # 假 LLM（测试不烧 token）
 python3 tools/scan_for_secrets.py                                      # key 泄漏自检
+```
+
+---
+
+## 14. 用自己的手写体（GUI 内置拆字）
+
+程序里已经内置了"按 alpha 通道确定性拆字"，用户不需要命令行、不需要装 Python：
+主界面右下角 **「手写体 / 字形素材…」** 进面板，选自己的透明底 PNG，点「拆分并应用」就行。
+
+![手写体页（真机 2560×1440 @150%，已导入用户 E/F）](docs/windows/glyph_2_imported.png)
+
+### 14.1 算法：与命令行版完全同一套代码
+
+拆字逻辑只有一份，放在 `src/glyphcut.py`，`tools/build_glyphs_alpha.py`（命令行）
+和 `tools/glyphs_gui.py`（GUI 后端）都是它的薄壳。逐条保持原实现，没有任何"为了用户素材好过而放松"：
+
+| 步骤 | 做的事 | 不做什么 |
+|---|---|---|
+| 前景 | `alpha > 16` | 不二值化彩色通道 |
+| 连通域 | 8 连通标记（等价 `ndimage.label(ones((3,3)))`） | 不腐蚀、不膨胀、不开闭运算 |
+| 归组 | x 重叠 ≥ 较窄者 30% 且竖向间隙 ≤ `0.65 × 连通域高度中位数` | **不删任何"像横线"的片段**（上一版削掉上横就是这个原因） |
+| 裁剪 | **直接从原图 RGBA 数组切** | 不重画、不改 alpha、不缩放 |
+| 粘连 | 过高按行投影谷值切、过宽按列投影谷值切；切不开 → 整块剔除并进报告 | 不猜、不硬切 |
+| 上横校验 | E 要 3 条横杠、F 要 2 条，且中心必须落进该字母的上/中(/下)区间 | 不因为"是用户素材"就跳过 |
+| 双影检测 | 横杠数 ≥ 2×期望 → 判双影/重叠，剔除 | — |
+| 入库后复核 | `verify_dir()` 重新从 PNG 算一遍（不看构建期结论） | — |
+
+**没有 scipy**：连通域用行游程 + 并查集实现，峰值检测用等价的"严格局部极大 + 平台取中点 +
+prominence = peak − max(左基, 右基)"。
+
+等价性实测（真实素材 `A/C/D/E/F.png`，旧 scipy 版 vs 新 numpy 版）：
+
+```
+$ diff -rq /tmp/gcap_old/E /tmp/gcap_new/E
+（仅差 _contact.png —— 那是旧 CLI 额外生成的总览图，不是字形）
+$ md5sum 两个目录里的 E_01..E_61.png 与 meta.json / report.json  → 全部逐字节相同
+E: 连通域 132(+1) → 归组 59 → 拆分 10 → 候选 69 → 通过 61 / 剔除 8
+F: 连通域  79(+0) → 归组 32 → 拆分  7 → 候选 39 → 通过 33 / 剔除 6
+```
+
+### 14.2 用户字形存在哪
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| 拆出的字形 | `%APPDATA%\FreeHomework\glyphs\<字母>\<字母>_NN.png` | RGBA，直接来自用户原图 |
+| 每字母报告 | 同目录 `meta.json` / `report.json` | 含源图坐标、横杠数、剔除原因 |
+| 上次运行摘要 | `%APPDATA%\FreeHomework\glyphs_last_run.txt` | 给界面读的纯文本 |
+| **不进** | exe / 仓库 / 产物输出目录 | 用户素材不会被塞进 exe 或 out/ |
+
+重启程序仍然生效（读的是同一目录）。点 **「恢复内置默认」** 会删掉 `%APPDATA%\FreeHomework\glyphs`，
+回到包内 `app/Answer/`。
+
+### 14.3 与主流程的接法
+
+`tools/gui_run.py` 在贴图前调 `resolve_glyph_root()`：
+
+- 用户目录里没有任何字母 → 用包内 `app/Answer/`；
+- 有 → 在 `%APPDATA%\FreeHomework\glyphs_merged` 里做一份"**用户覆盖 + 内置补齐**"的合并集
+  （用户只换了 E/F 也能跑，其它字母继续用内置的），日志里会打印
+  `[字形] 使用：用户自定义字形（E、F）+ 内置补齐 → …\glyphs_merged`。
+
+**不合格就不装**：`glyphs_gui.py` 装之前会卡三道闸，任何一道不过都保留原默认并报错（退出码 2）：
+
+1. 该字母 0 个字形通过校验；
+2. 复核（重新从 PNG 算横杠）有失败项；
+3. 通过数量少于 `max(3, ⌈内置同名数量/2⌉)` —— 典型症状是"整行字贴在一起被整块剔除"，
+   提示语会直接告诉用户"请让字与字之间留出空白"。
+
+### 14.4 命令行等价操作
+
+```bash
+# 导入（文件名是 A.png / E.png 这种最省事；也可以 --letter 指定）
+python3 tools/glyphs_gui.py --src E.png --src F.png
+python3 tools/glyphs_gui.py --status        # 现在用的是哪套
+python3 tools/glyphs_gui.py --restore       # 回到内置默认
+```
+
+`glyphs_gui.py` 的摘要文件是 `|` 分隔的纯文本，GUI 直接按行解析，不需要 JSON 解析器。
+
+### 14.5 零 LLM
+
+整套拆字只有 `numpy` 与 `Pillow` 的像素运算，**一次模型调用都没有**。
+`--skip-llm` 复跑仍然 0 次调用；A~D 的逐页 md5 与未装用户字形时完全一致（实测见报告）。
+
+### 14.6 真机实测记录（Windows 11 build 26100）
+
+| 步骤 | 结果 |
+|---|---|
+| 恢复默认 → 面板 | `glyphs` 目录不存在，面板显示"没有被剔除的块" |
+| 导入 `E.png` `F.png` | `E：连通域 132(+1) → 归组 59 → 拆分 10 → 候选 69 → 通过 61 / 剔除 8`；`F：79(+0) → 32 → 7 → 39 → 通过 33 / 剔除 6`；两者复核 61/61、33/33 全过 |
+| 面板显示 | G2 缩略图网格计数 `1-30 / 94`；G3 列出 14 条红色剔除条目（源图坐标 + 原因），底部 `已应用：E×61、F×33` / `当前生效：E×61、F×33` |
+| 恢复默认 | 一次点击后 `glyphs` 目录消失，面板与导入前**逐字节相同的截图**（66163 B） |
+| 面板截图 | `docs/windows/glyph_1_default.png`（66163 B）、`glyph_2_imported.png`（184059 B）、`glyph_3_restored.png`（66163 B） |
+| 用户字形跑完整流程 | `--skip-llm`，1 秒，产物 `out/2026-12-06_1321/`，6 页 + `homework-filled.pdf` + `verification.json`，`exit=0` |
+| A~D 逐页 md5 | 装用户字形 / 恢复默认 / 基线 三次运行**逐页完全相同**（`b37e8e48… fa0496…`） |
+
+剔除清单样例行（真机面板上原样显示）：
+
+```
+E  [975,58,1071,183]    横杠不足：E 需要 3 条，实测 2 条（span=2 peak=2）
+E  [1583,478,1744,596]  宽度 161 > 1.8×中位 75，疑似两字并排且切不开
+F  [998,582,1097,759]   横杠 4 条 ≥ 2×2，疑似双影/两字重叠
+F  [1317,540,1424,995]  高度 455 > 1.75×中位 195，疑似两字粘连且切不开
 ```
