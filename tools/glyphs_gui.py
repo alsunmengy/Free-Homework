@@ -170,8 +170,8 @@ def main() -> int:
 
     # 源图 ↔ 字符 配对：**只有两个来源**
     #   1) 界面上显式指定的字符名（--letter）
-    #   2) 文件名 `(X).png` 括号里那一个字
-    # 除此之外不做任何推断（不识别图片内容、不拆前缀、不查字库）。
+    #   2) 文件名本身（E.png → E；括号写法 (E).png 只为兼容）
+    # 除此之外不做任何推断（不识别图片内容、不查字库）。
     pairs: list[tuple[str, str]] = []
     nonconform: list[tuple[str, str]] = []
     for i, src in enumerate(args.src):
@@ -185,7 +185,7 @@ def main() -> int:
         else:
             letter = glyphcut.char_from_filename(src)
             if not letter:
-                nonconform.append((os.path.basename(src), "文件名不合规则（要 (字).png）"))
+                nonconform.append((os.path.basename(src), "文件名看不出是哪个字"))
                 continue
         if not os.path.isfile(src):
             nonconform.append((os.path.basename(src), "文件不存在"))
@@ -193,12 +193,15 @@ def main() -> int:
         pairs.append((src, letter))
 
     if nonconform:
-        print(f"[不合规] {len(nonconform)} 个文件按规则跳过（{glyphcut.filename_rule_hint()}）：", file=sys.stderr)
+        print(f"[跳过] {len(nonconform)} 个文件名看不出是哪个字（同名规则：{glyphcut.filename_rule_hint()}）：",
+              file=sys.stderr)
         for name, why in nonconform:
             print(f"    {name}  —— {why}", file=sys.stderr)
 
     if not pairs:
-        msg = (f"没有一个文件符合 (字).png 规则，全部跳过。{glyphcut.filename_rule_hint()}")
+        # 提示必须"可执行"：给出两条真实出路，而不是甩一句命名规则。
+        msg = ("这些图的文件名看不出是哪个字（清单在下方）。"
+               "把文件名改成那个字（E.png / 拆.png / 7.png），或在「字符」框里填上它再点「拆分并应用」。")
         write_summary(summary, "ERR", msg, [], {}, _letter_counts(builtin_glyph_root()),
                       nonconform=nonconform)
         print("[错误] " + msg, file=sys.stderr)
@@ -212,49 +215,92 @@ def main() -> int:
     results: list[dict] = []
     failed_letters: list[str] = []
     warns: list[str] = []
+
+    # 同一个字符可能有多个源文件（E.png + E (1).png + E(2).png 都是"E"的素材）。
+    # 以前是同一个字符目录被反复 cut_sheet，而后一次会清空前一次的结果，
+    # 安装阶段就找不到 _staging/E（真机踩到 FileNotFoundError）。现在按字符分组、
+    # 每个源拆到独立临时目录，再按顺序合并成一套。
+    groups: dict[str, list[str]] = {}
     for src, letter in pairs:
-        print(f"[拆字] {os.path.basename(src)} → {letter}")
-        try:
-            r = glyphcut.cut_sheet(src, letter, os.path.join(staging, dir_name_for(letter)))
-        except glyphcut.GlyphCutError as e:
-            msg = str(e)
-            write_summary(summary, "ERR", msg, [], {}, _letter_counts(builtin_glyph_root()))
-            print(f"[错误] {msg}", file=sys.stderr)
-            shutil.rmtree(staging, ignore_errors=True)
-            return 3
-        rep, meta = r["report"], r["meta"]
-        # 装之前先自检已生成的字形（复核不看构建期结论，重新从 PNG 算）
-        ver = glyphcut.verify_dir(letter, os.path.join(staging, dir_name_for(letter)))
-        print(f"      连通域 {rep['components_kept']}(+{len(rep['tiny_dropped'])}) → 归组 {rep['groups']}"
-              f" → 拆分 {len(rep['splits'])} → 候选 {rep['candidates']}"
-              f" → 通过 {rep['accepted']} / 剔除 {len(rep['rejected'])}"
-              + (f"；复核 {ver['passed']}/{ver['total']} 带横杠校验" if ver.get("expected_bars") else ""))
+        groups.setdefault(letter, []).append(src)
+
+    parts_dir = os.path.join(staging, "_parts")
+    os.makedirs(parts_dir, exist_ok=True)
+
+    def natkey(name: str):
+        """E_2.png 排在 E_10.png 前面（纯字符串排序会反过来）。"""
+        digits = "".join(ch for ch in name if ch.isdigit())
+        return (int(digits) if digits else 0, name)
+
+    for letter, srcs in groups.items():
+        d = dir_name_for(letter)
+        final = os.path.join(staging, d)
+        os.makedirs(final, exist_ok=True)
+        agg_files: list[str] = []
+        agg_items: list[dict] = []
+        agg_rejects: list[dict] = []
+        comps = grp = splits = 0
+        for k, src in enumerate(srcs):
+            print(f"[拆字] {os.path.basename(src)} → {letter}" + (f"（第 {k + 1}/{len(srcs)} 张）" if len(srcs) > 1 else ""))
+            tmp = os.path.join(parts_dir, f"{k:02d}")
+            try:
+                r = glyphcut.cut_sheet(src, letter, tmp)
+            except glyphcut.GlyphCutError as e:
+                msg = str(e)
+                write_summary(summary, "ERR", msg, [], {}, _letter_counts(builtin_glyph_root()))
+                print(f"[错误] {msg}", file=sys.stderr)
+                shutil.rmtree(staging, ignore_errors=True)
+                return 3
+            rep, meta = r["report"], r["meta"]
+            print(f"      连通域 {rep['components_kept']}(+{len(rep['tiny_dropped'])}) → 归组 {rep['groups']}"
+                  f" → 拆分 {len(rep['splits'])} → 候选 {rep['candidates']}"
+                  f" → 通过 {rep['accepted']} / 剔除 {len(rep['rejected'])}")
+            comps += rep["components_kept"]
+            grp += rep["groups"]
+            splits += len(rep["splits"])
+            agg_rejects += [{"bbox": rj["bbox"], "reason": rj["reason"]} for rj in rep["rejected"]]
+            fs = sorted((f for f in os.listdir(tmp) if f.endswith(".png") and f.startswith(letter + "_")), key=natkey)
+            agg_files += [os.path.join(tmp, f) for f in fs]
+            agg_items += meta["items"]          # 与 fs 同序（01,02,…）
+
+        # 合并到该字符的最终目录，重排编号（跨源连续）
+        items_final: list[dict] = []
+        for i, src_path in enumerate(agg_files, 1):
+            name = f"{letter}_{i:02d}.png"
+            shutil.copy2(src_path, os.path.join(final, name))
+            base = agg_items[i - 1] if i - 1 < len(agg_items) else {}
+            items_final.append({"file": name, "w": base.get("w", 0), "h": base.get("h", 0),
+                                "bars": base.get("bars", 0)})
+
+        # 装之前自检：重新从合并后的 PNG 算（不看构建期结论）
+        ver = glyphcut.verify_dir(letter, final)
+        print(f"      合并 {len(srcs)} 张 → {len(items_final)} 个字" +
+              (f"；复核 {ver['passed']}/{ver['total']}" if ver.get("expected_bars") else ""))
         results.append({
             "letter": letter,
-            "accepted": rep["accepted"],
-            "rejected": len(rep["rejected"]),
-            "comps": rep["components_kept"],
-            "groups": rep["groups"],
-            "splits": len(rep["splits"]),
-            "items": [{"file": it["file"], "w": it["w"], "h": it["h"], "bars": it["bars"]}
-                      for it in meta["items"]],
-            "rejects": [{"bbox": rj["bbox"], "reason": rj["reason"]} for rj in rep["rejected"]],
+            "accepted": len(items_final),
+            "rejected": len(agg_rejects),
+            "comps": comps,
+            "groups": grp,
+            "splits": splits,
+            "items": items_final,
+            "rejects": agg_rejects,
             "verify_passed": ver.get("passed", -1),
             "verify_failed": ver.get("failed", -1),
         })
         # 硬失败只有两种：一个都没通过像素校验，或复核（上横/宽高/粘连）不达标。
         # 数量**不作为**拒绝理由——任意字符、任意张数都能用，少了只是提示。
-        if rep["accepted"] == 0:
-            failed_letters.append(f"{letter}（一个都没通过像素校验：{rep['rejected'][0]['reason'] if rep['rejected'] else '—'}）")
+        if not items_final:
+            failed_letters.append(f"{letter}（一个都没通过像素校验：{agg_rejects[0]['reason'] if agg_rejects else '—'}）")
         elif ver.get("expected_bars") and ver.get("failed", 0) > 0:
             failed_letters.append(f"{letter}（复核 {ver['failed']} 个不合格：{ver['failures'][0]['why']}）")
         else:
-            base = _builtin_count(letter)
-            if rep["accepted"] < 3:
-                warns.append(f"{letter}：只有 {rep['accepted']} 个样本，贴图时会重复用这几个字形"
-                             + (f"（内置有 {base} 个）" if base else ""))
-            elif base and rep["accepted"] < (base + 1) // 2:
-                warns.append(f"{letter}：拆出 {rep['accepted']} 个，比内置的 {base} 个少，字形变化会变少")
+            base_n = _builtin_count(letter)
+            if len(items_final) < 3:
+                warns.append(f"{letter}：只有 {len(items_final)} 个样本，贴图时会重复用这几个字形"
+                             + (f"（内置有 {base_n} 个）" if base_n else ""))
+            elif base_n and len(items_final) < (base_n + 1) // 2:
+                warns.append(f"{letter}：拆出 {len(items_final)} 个，比内置的 {base_n} 个少，字形变化会变少")
 
     # failed_letters 里记的是"这个字符硬失败"，其余字符照常安装（不再整批回滚）。
     failed_chars = {s.split("（")[0] for s in failed_letters}
@@ -283,7 +329,7 @@ def main() -> int:
     if failed_letters:
         msg += "；未应用（保留原默认）：" + "；".join(failed_letters)
     if nonconform:
-        msg += f"；{len(nonconform)} 个不合规已跳过"
+        msg += f"；{len(nonconform)} 个文件名看不出是哪个字，已跳过"
     verdict = "PART" if failed_letters else "OK"
     write_summary(summary, verdict, msg, results, active, builtin,
                   nonconform=nonconform, warns=warns)

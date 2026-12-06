@@ -391,7 +391,7 @@ static bool g_caret_on = true;
 // ---------------------------------------------------------------- 手写体页状态
 static int g_page = 0;                       // 0=主界面 1=手写体/字形素材
 static vector<wstring> g_gsrc;               // 本次选中的素材图
-static vector<wstring> g_gnonconf;           // 不合 (字).png 规则的文件清单
+static vector<wstring> g_gnonconf;           // 文件名看不出是哪个字的文件清单
 static vector<wstring> g_gwarns;              // 拆字成功但值得提示（样本偏少等）
 
 static vector<wstring> g_gitems;             // "L|file|w|h|bars"
@@ -912,7 +912,7 @@ static void Paint(HDC hdc, int physW, int physH) {
     // 右上角胶囊：显示"界面缩放"，点一下就整体放大/缩小（几何与字号用同一个倍数）。
     {
         wchar_t chipBuf[128];
-        _snwprintf(chipBuf, 128, L"界面 %d%% · v1.0.5", (int)(g_zoom * 100.0 + 0.5));
+        _snwprintf(chipBuf, 128, L"界面 %d%% · v1.0.6", (int)(g_zoom * 100.0 + 0.5));
         wstring chip = chipBuf;
         R cr = MakeR(W - g_contentX - pad - PX(200), hy + PX(2), PX(200), PX(30));
         if (Button* zb = FindButton(B_ZOOM)) { cr = zb->rect; zb->hover = zb->hover; }
@@ -1281,7 +1281,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
     DrawEyebrow(g, L"GLYPH SHEET · 手写体", *f_mono_sm, kInk3, (float)pad, (float)pad, (float)PX(1.6));
     DrawText(g, L"手写体 / 字形素材", *f_h1, kInk, MakeR(pad - 1, pad + PX(28), PX(520), PX(38)),
              StringAlignmentNear, StringAlignmentNear, false);
-    DrawText(g, L"字符身份只取自文件名：E.png / 7.png / 拆.png 都行；逐块像素校验，不合格会列出。",
+    DrawText(g, L"文件名就是那个字（E.png / 7.png / 拆.png），不用加括号；逐块像素校验，不合格会列出。",
              *f_body, kInk3, MakeR(pad, pad + PX(70), PX(760), TextHeight(g, *f_body)),
              StringAlignmentNear, StringAlignmentNear, false);
 
@@ -1294,7 +1294,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         FillRound(g, fr, (float)PX(RADIUS_FIELD), kField);
         StrokeRound(g, fr, (float)PX(RADIUS_FIELD), kLine, 1.0f);
         wstring shown;
-        if (g_gsrc.empty()) shown = L"还没有选素材图（选 1 张或多张 .png，文件名必须是 (字).png，例如 (拆).png）";
+        if (g_gsrc.empty()) shown = L"还没有选素材图（透明底 PNG；文件名就是那个字，如 E.png / 拆.png）";
         else {
             shown = std::to_wstring(g_gsrc.size()) + L" 张：";
             for (size_t i = 0; i < g_gsrc.size() && i < 3; ++i) {
@@ -1413,7 +1413,7 @@ void DrawGlyphPage(Graphics& g, int W, int H) {
         int y = r.y + PX(46), idx = 0;
         if (nc) {
             if (idx++ >= startIdx && (idx - startIdx) <= maxLines) {
-                DrawText(g, L"不合 (字).png 规则的文件（已跳过）：", *f_mono_sm, Color(255, 230, 190, 120),
+                DrawText(g, L"文件名看不出是哪个字（已跳过，可在「字符」框填空）：", *f_mono_sm, Color(255, 230, 190, 120),
                          MakeR(r.x + PX(18), y, r.w - PX(36), lineH), StringAlignmentNear, StringAlignmentNear);
                 y += lineH;
             }

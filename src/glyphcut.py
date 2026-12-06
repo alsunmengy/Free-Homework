@@ -80,47 +80,76 @@ _BAD_CHARS = set(' \t\r\n/\\:*?"<>|_.')
 
 
 # ---------------------------------------------------------------------------- 文件名 = 字符身份
-# 规则：`(X).png` —— 括号里的那一个字符就是这张图对应的字形。
-#   (拆).png  →  字符「拆」
-#   (G).png   →  字符「G」
-#   (7).png   →  字符「7」
+# 规则（**不要求括号**，文件名本身是那个字就够了）：
+#   E.png / 7.png / 中.png / 拆.png   → 字符就是文件名
+#   (E).png / （拆）.png              → 括号里那一个字（半角/全角都认，只为兼容旧写法）
+#   试卷(拆).png / IMG_001(7).png     → 文件名里夹一对括号标注
+#   E (1).png / E - 副本.png          → 先剥 Windows 副本后缀，再按上面规则认 → E
 # 这是**唯一**的字符身份来源：不识别图片内容、不查字库、不做任何猜测。
+_CJK_PARENS = str.maketrans({"（": "(", "）": ")"})
 _FILENAME_RE = re.compile(r"^\((.)\)$")
 _INLINE_RE = re.compile(r"\(([^()])\)")
+# Windows 复制/下载常见的副本后缀： (1)（2） - 副本 (副本)
+_COPY_SUFFIX_RE = re.compile(r"\s*(?:\(\d+\)|\(\s*副本\s*\)|\s-\s*副本\s*|\s*的副本\s*)\s*$")
+# 单个字 + 紧贴的数字括号：E(2).png → E（副本标记），不是字符 2
+_ONE_CHAR_COPY_RE = re.compile(r"^(.)\(\d+\)$")
+
+
+def _char_from_stem(stem: str) -> str | None:
+    """把文件名主体（已去扩展名）按上面的规则读成一个字符；读不出来返回 None。"""
+    s = stem.translate(_CJK_PARENS)
+    if len(s) == 1:
+        return s
+    # 「一个字 + 数字副本」优先认那个字：E(2).png / 拆(3).png → E / 拆
+    # （紧贴的 (数字) 更像副本标记；真正想表示数字字符时文件名会是 2.png 这种）
+    m = _ONE_CHAR_COPY_RE.match(s)
+    if m:
+        return m.group(1)
+    m = _FILENAME_RE.match(s)
+    if m:
+        return m.group(1)
+    for m in _INLINE_RE.finditer(s):
+        inner = m.group(1)
+        before = s[m.start() - 1] if m.start() > 0 else ""
+        # " (1)" / " (2)" 这种前面带空白的纯数字括号是副本标记，不是字符
+        if inner.isdigit() and (before == "" or before.isspace()):
+            continue
+        return inner
+    return None
 
 
 def char_from_filename(path: str) -> str | None:
-    """从文件名取字符。不符合规则返回 None（由调用方明确提示/跳过，绝不猜）。
+    """从文件名取字符。读不出来返回 None（由调用方明确提示/跳过，绝不猜）。
 
-    接受三种写法，全部只是"读文件名"：
-      1) `E.png` / `7.png` / `中.png` / `拆.png`  —— 文件名本身就是一个字（最常用）
-      2) `(E).png` / `(拆).png`                  —— 括号里那一个字
-      3) `试卷(拆).png` / `IMG_001(7).png`       —— 文件名里带一对括号标注
-    其它（`scan_01.png`、`E-1.png`、多字文件名且无括号标注）一律返回 None，不去猜。
+    最常用的是最简的一条：**文件名就是那个字**。`E.png` → 字符 E，`拆.png` → 字符「拆」。
+    括号写法只作兼容，不是要求。
     """
     def ok(ch: str) -> str | None:
-        """非法字符（空格、斜杠、控制符…）返回 None，交给调用方列为不合规，而不是抛异常。"""
+        """非法字符（空格、斜杠、控制符…）返回 None，交给调用方列为"看不出是哪个字"。"""
         try:
             return normalize_char(ch)
         except GlyphCutError:
             return None
 
     stem = os.path.splitext(os.path.basename(path))[0]
-    if len(stem) == 1:
-        return ok(stem)                      # ① 整个文件名就是那个字
-    m = _FILENAME_RE.match(stem)
-    if m:
-        return ok(m.group(1))                # ② 纯括号形式
-    m = _INLINE_RE.search(stem)
-    if m:
-        return ok(m.group(1))                # ③ 文件名里夹着一对括号标注
+    ch = _char_from_stem(stem)
+    if ch:
+        return ok(ch)
+    # 再试"剥掉副本后缀"：E (1).png → E、拆 - 副本.png → 拆
+    prev = None
+    while stem and stem != prev:
+        prev = stem
+        stem = _COPY_SUFFIX_RE.sub("", stem)
+        if stem == prev:
+            break
+        ch = _char_from_stem(stem)
+        if ch:
+            return ok(ch)
     return None
 
 
 def filename_rule_hint() -> str:
-    return ("文件名就是字符：直接叫 E.png / 7.png / 拆.png 即可"
-            "（也可以写成 (E).png 或 试卷(拆).png）；"
-            "多字文件名且没有括号标注的会被跳过")
+    return "文件名就是那个字（E.png / 7.png / 拆.png），括号写法也认但不要求"
 
 
 def normalize_char(name: str) -> str:
