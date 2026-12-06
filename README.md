@@ -797,14 +797,22 @@ F  [1317,540,1424,995]  高度 455 > 1.75×中位 195，疑似两字粘连且切
 | `tools/make_sample_sheet.py` | 生成任意字符的测试素材表（透明底 RGBA，可复现） |
 | `tools/analyze_sharpness.py` | 早期版本（指标定义有误，保留作参照，结论以上面那个为准） |
 
-### 15.5 v1.0.3 交付物
+### 15.5 最新交付物（v1.0.6）
+
+直接下载（不用自己编译）：
+
+- Release 页面：https://github.com/alsunmengy/Free-Homework/releases/latest
+- 或 `git clone` 后用包内 `tools/build_windows.sh` 自己构建（见第 13 节）
 
 | 文件 | 大小 | MD5 |
 |---|---|---|
-| `dist/FreeHomework-Windows-x64/FreeHomework.exe` | 976,889 B | `0111adc6a3c1b46dc1e891393b0c5cb6` |
-| `dist/FreeHomework-Windows-x64.zip` | 80,149,418 B（解压后 196,019,029 B / 1,601 个文件） | `b2fe229a8116f25b3ff984789ceb7453` |
+| `FreeHomework-Windows-x64.zip` | 80,164,713 B（解压后 196,054,250 B / 1,602 个文件） | `529b0eb03b5d84a760a6b0b815bf0c74` |
+| `FreeHomework.exe` | 985,313 B | `6a82dfe23d61a7c6fbb79ee01567f8d8` |
 
-包内：`FreeHomework.exe`（原生 Win32+GDI+，PE32+ x64，~0.95 MB）、`runtime\`（Python 3.11 embeddable）、
+（v1.0.3 的旧交付：exe 976,889 B / `0111adc6…`，zip 80,149,418 B / `f9bc5f4f…`；
+其后 v1.0.4 修字号与缩放、v1.0.5 修标签对齐、v1.0.6 放开文件名规则，各版本都能 `git checkout v1.0.x` 拿到源码。）
+
+包内：`FreeHomework.exe`（原生 Win32+GDI+，PE32+ x64，~0.96 MB）、`runtime\`（Python 3.11 embeddable）、
 `app\`（`src/`、`tools/`、`prompts/`、`Answer/`）、`fonts\`（霞鹜文楷，程序私有加载，不装进系统）、
 `out\`（默认产物根）、`README-Windows.txt`、`生成多分辨率截图.bat`。
 
