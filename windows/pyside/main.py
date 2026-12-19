@@ -289,13 +289,18 @@ class CheckBox(QWidget):
 
 
 class GlyphPreview(QWidget):
-    """实时预览：白纸 + 稿线 + 虚线格 + 当前字符字形（按偏移量实时移动）。"""
+    """实时预览：白纸 + 稿线 + 虚线格 + 当前字符字形，上下左右还放 4 个别的字做参照。
+
+    偏移量 (x, y) 直接作用在当前字上，参照字不动，所以一眼能看出偏了多少。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pix: QPixmap | None = None
         self._ch = "—"
-        self._up = self._down = self._left = self._right = 0
+        self._x = 0
+        self._y = 0
+        self._nb: dict = {}
         self.setMinimumHeight(140)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
@@ -304,12 +309,28 @@ class GlyphPreview(QWidget):
         self._pix = pix
         self.update()
 
-    def set_offset(self, up: int, down: int, left: int, right: int):
-        self._up, self._down, self._left, self._right = up, down, left, right
+    def set_neighbors(self, nb: dict | None):
+        """周围参照字：{"up": QPixmap, "down": …, "left": …, "right": …}。"""
+        self._nb = dict(nb or {})
+        self.update()
+
+    def set_offset(self, x: int, y: int):
+        self._x, self._y = int(x), int(y)
         self.update()
 
     def delta(self) -> tuple[int, int]:
-        return self._right - self._left, self._down - self._up
+        return self._x, self._y
+
+    @staticmethod
+    def _draw_pix(p: QPainter, pix: QPixmap | None, cx: float, cy: float, h: float, opacity: float):
+        if pix is None or pix.isNull() or pix.height() <= 0:
+            return
+        sc = h / float(pix.height())
+        w = pix.width() * sc
+        p.save()
+        p.setOpacity(opacity)
+        p.drawPixmap(QRectF(cx - w / 2.0, cy - h / 2.0, w, h), pix, QRectF(pix.rect()))
+        p.restore()
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -337,20 +358,26 @@ class GlyphPreview(QWidget):
         # 基线
         p.setPen(QPen(QColor(230, 120, 120, 90), 1))
         p.drawLine(QPointF(0, cy + chh / 2 - 8), QPointF(r.width(), cy + chh / 2 - 8))
-        # 字形
-        if self._pix is not None and not self._pix.isNull():
-            gh = max(1, self._pix.height())
-            sc = 86.0 / gh
+
+        # 周围的参照字（上/下/左/右各一个，淡一点、小一号，不跟着偏移动）
+        nb_h = 50.0
+        self._draw_pix(p, self._nb.get("left"), cx - 80.0, cy, nb_h, 0.42)
+        self._draw_pix(p, self._nb.get("right"), cx + 80.0, cy, nb_h, 0.42)
+        self._draw_pix(p, self._nb.get("up"), cx, cy - 66.0, nb_h, 0.42)
+        self._draw_pix(p, self._nb.get("down"), cx, cy + 66.0, nb_h, 0.42)
+
+        # 当前字：按 (x, y) 偏移（像素是 400 DPI 基准，这里按预览里字的缩放比等比缩）
+        if self._pix is not None and not self._pix.isNull() and self._pix.height() > 0:
+            target_h = 82.0
+            sc = target_h / float(self._pix.height())
             gw, ghh = self._pix.width() * sc, self._pix.height() * sc
-            dx, dy = self.delta()
-            p.drawPixmap(QRectF(cx - gw / 2 + dx * sc, cy - ghh / 2 + dy * sc, gw, ghh),
-                         self._pix, QRectF(self._pix.rect()))
+            self._draw_pix(p, self._pix, cx + self._x * sc, cy + self._y * sc, target_h, 1.0)
 
 
 # ============================================================ 偏移菜单（弹出式）
 
 class OffsetDialog(QDialog):
-    """弹出式「字符偏移」菜单：字符列表 + 上/下/左/右（输入框 + 滑块）+ 实时预览。"""
+    """弹出式「字符偏移」菜单：字符列表 + 左右/上下（输入框 + 居中滑块）+ 实时预览。"""
 
     def __init__(self, parent, anim_enabled=True):
         super().__init__(parent)
@@ -376,13 +403,34 @@ class OffsetDialog(QDialog):
             self._select(self._chars[0]["ch"])
 
     # ---------- 持久化
+    @staticmethod
+    def _norm_entry(o) -> dict:
+        """把旧格式 {up,down,left,right} 归一到 {x, y}（x 正=右，y 正=下）。"""
+        if not isinstance(o, dict):
+            return {"x": 0, "y": 0}
+        try:
+            if "x" in o or "y" in o:
+                return {"x": int(round(float(o.get("x", 0) or 0))),
+                        "y": int(round(float(o.get("y", 0) or 0)))}
+            x = int(round(float(o.get("right", 0) or 0))) - int(round(float(o.get("left", 0) or 0)))
+            y = int(round(float(o.get("down", 0) or 0))) - int(round(float(o.get("up", 0) or 0)))
+            return {"x": x, "y": y}
+        except (TypeError, ValueError):
+            return {"x": 0, "y": 0}
+
     def _load_offsets(self) -> dict:
         try:
             with open(backend.glyph_offsets_path(), encoding="utf-8") as f:
                 d = json.load(f)
-            return d if isinstance(d, dict) else {}
         except Exception:
             return {}
+        out = {}
+        if isinstance(d, dict):
+            for ch, o in d.items():
+                n = self._norm_entry(o)
+                if n["x"] or n["y"]:
+                    out[ch] = n
+        return out
 
     def _save_offsets(self) -> None:
         try:
@@ -420,7 +468,7 @@ class OffsetDialog(QDialog):
         tcol.setSpacing(px(6))
         title = QLabel("字符偏移")
         title.setObjectName("menutitle")
-        hint = QLabel("每个字符的前后左右偏移量（上/下 = 前后），单位像素（400 DPI 基准）。改动实时生效并自动保存。")
+        hint = QLabel("每个字符的偏移量：滑块居中 = 0，左右（负=左，正=右）、上下（负=上，正=下），单位像素（400 DPI 基准）。改动实时生效并自动保存。")
         hint.setObjectName("menuhint")
         hint.setWordWrap(True)
         tcol.addWidget(title)
@@ -467,23 +515,24 @@ class OffsetDialog(QDialog):
 
         self.spin = {}
         self.slider = {}
-        rows = [("up", "上（前）"), ("down", "下（后）"), ("left", "左"), ("right", "右")]
+        rows = [("x", "左右"), ("y", "上下")]
         grid = QGridLayout()
         grid.setHorizontalSpacing(px(10))
         grid.setVerticalSpacing(px(8))
         for i, (key, text) in enumerate(rows):
             lb = QLabel(text)
-            lb.setFixedWidth(px(64))
+            lb.setFixedWidth(px(48))
             sp = QSpinBox()
             sp.setObjectName("off")
-            sp.setRange(0, 80)
+            sp.setRange(-80, 80)
             sp.setSingleStep(1)
             sp.setFixedWidth(px(62))
             sp.setFixedHeight(px(32))
             sp.setButtonSymbols(QSpinBox.NoButtons)
             sl = QSlider(Qt.Horizontal)
-            sl.setRange(0, 80)
+            sl.setRange(-80, 80)
             sl.setSingleStep(1)
+            sl.setValue(0)
             sl.setFixedHeight(px(24))
             unit = QLabel("px")
             unit.setFixedWidth(px(22))
@@ -536,10 +585,25 @@ class OffsetDialog(QDialog):
         if not b:
             return
         o = self._offsets.get(ch) or {}
-        has = any(int(o.get(k, 0) or 0) for k in ("up", "down", "left", "right"))
+        has = bool(int(o.get("x", 0) or 0) or int(o.get("y", 0) or 0))
         b.setProperty("hasoffset", bool(has))
         b.style().unpolish(b)
         b.style().polish(b)
+
+    def _neighbor_pixmaps(self, ch: str) -> dict:
+        """给预览找上下左右 4 个别的字的字形（不偏，只做参照）。"""
+        out = {}
+        others = [c for c in self._chars if c["ch"] != ch]
+        if not others:
+            return out
+        for i, d in enumerate(("left", "right", "up", "down")):
+            c = others[(i * 7 + 3) % len(others)]
+            pix = self._pix_cache.get(c["ch"])
+            if pix is None:
+                pix = QPixmap(c["images"][0]) if c["images"] else QPixmap()
+                self._pix_cache[c["ch"]] = pix
+            out[d] = pix
+        return out
 
     def _select(self, ch):
         if self._cur == ch:
@@ -555,7 +619,7 @@ class OffsetDialog(QDialog):
             b.setProperty("active", True)
             b.style().unpolish(b)
             b.style().polish(b)
-        # 预览字形（该字符字形库第一张 PNG）
+        # 预览字形（该字符字形库第一张单字 PNG）
         pix = self._pix_cache.get(ch)
         if pix is None:
             entry = next((c for c in self._chars if c["ch"] == ch), None)
@@ -563,12 +627,13 @@ class OffsetDialog(QDialog):
                 pix = QPixmap(entry["images"][0])
             self._pix_cache[ch] = pix
         self.preview.set_char(ch, pix)
+        self.preview.set_neighbors(self._neighbor_pixmaps(ch))
         o = self._offsets.get(ch) or {}
-        for k in ("up", "down", "left", "right"):
+        for k in ("x", "y"):
             v = int(o.get(k, 0) or 0)
             for w in (self.spin[k], self.slider[k]):
                 w.blockSignals(True)
-                w.setValue(max(0, min(80, v)))
+                w.setValue(max(-80, min(80, v)))
                 w.blockSignals(False)
         self._update_preview()
 
@@ -589,13 +654,11 @@ class OffsetDialog(QDialog):
     def _set_offset(self, key, v):
         if not self._cur:
             return
-        o = self._offsets.setdefault(self._cur, {})
-        o.setdefault("up", 0)
-        o.setdefault("down", 0)
-        o.setdefault("left", 0)
-        o.setdefault("right", 0)
+        o = self._offsets.setdefault(self._cur, {"x": 0, "y": 0})
+        o.setdefault("x", 0)
+        o.setdefault("y", 0)
         o[key] = int(v)
-        if not any(int(o.get(k, 0) or 0) for k in ("up", "down", "left", "right")):
+        if int(o.get("x", 0) or 0) == 0 and int(o.get("y", 0) or 0) == 0:
             self._offsets.pop(self._cur, None)
         self._mark_char(self._cur)
         self._update_preview()
@@ -605,7 +668,7 @@ class OffsetDialog(QDialog):
         if not self._cur:
             return
         self._offsets.pop(self._cur, None)
-        for k in ("up", "down", "left", "right"):
+        for k in ("x", "y"):
             for w in (self.spin[k], self.slider[k]):
                 w.blockSignals(True)
                 w.setValue(0)
@@ -618,11 +681,7 @@ class OffsetDialog(QDialog):
         if not self._cur:
             return
         o = self._offsets.get(self._cur) or {}
-        up = int(o.get("up", 0) or 0)
-        down = int(o.get("down", 0) or 0)
-        left = int(o.get("left", 0) or 0)
-        right = int(o.get("right", 0) or 0)
-        self.preview.set_offset(up, down, left, right)
+        self.preview.set_offset(int(o.get("x", 0) or 0), int(o.get("y", 0) or 0))
 
     def offsets(self) -> dict:
         return self._offsets
@@ -721,12 +780,12 @@ class AppWindow(QMainWindow):
         self._build_ui()
         self._load_fields()
         self._apply_zoom_label()
-        # 窗口大小
+        # 窗口大小：默认按缩放比例从设计尺寸 1180x800 放大
         size = opts.get("size")
         if size:
             w, h = size
         else:
-            w, h = 1180, 800
+            w, h = int(round(1180 * self.zoom)), int(round(800 * self.zoom))
         self.resize(w, h)
 
     # ---------------------------------------------------------- 尺寸助手
@@ -737,6 +796,14 @@ class AppWindow(QMainWindow):
     def _build_ui(self):
         app = QApplication.instance()
         app.setStyleSheet(make_qss(self.zoom))
+
+        # 换缩放重建时：先摘掉旧的中心控件并删掉，否则它会留在窗口里和新界面叠在一起
+        old = self.centralWidget()
+        if old is not None:
+            self.takeCentralWidget()
+            old.setParent(None)
+            old.deleteLater()
+        self._confetti_overlays = []
 
         self.root = RootWidget()
         self.root.setObjectName("root")
@@ -756,6 +823,9 @@ class AppWindow(QMainWindow):
         self.stack.addWidget(self.fx_glyph)
         self.stack.setCurrentIndex(0)
 
+        # 放大后窗口最小尺寸跟着放大，否则版式会被挤到重叠
+        self.setMinimumSize(self.S(748), self.S(666))
+        QTimer.singleShot(0, self._place_eye)
         # 彩纸层（盖在整个界面上）
         self._sync_overlay()
 
@@ -1222,11 +1292,28 @@ class AppWindow(QMainWindow):
             return
         i = ZOOMS.index(self.zoom) if self.zoom in ZOOMS else 0
         nz = ZOOMS[(i + 1) % len(ZOOMS)]
+        # 内容随缩放一起变大：窗口也跟着按比例放大，否则布局被挤在一起会重叠
+        # 放不下就拒绝（同原 C++ 的做法）
+        ratio = nz / self.zoom
+        nw = int(round(self.width() * ratio))
+        nh = int(round(self.height() * ratio))
+        scr = self.screen().availableGeometry() if self.screen() is not None else None
+        if scr is not None and (nw > scr.width() or nh > scr.height()):
+            self._update_status("这块屏幕放不下更大的界面了（再大就超出屏幕），保持当前缩放", True)
+            return
+        cx = self.x() + self.width() // 2
+        cy = self.y() + self.height() // 2
         self._rebuild_with_zoom(nz)
+        if scr is not None:
+            nw = max(nw, self.minimumWidth())
+            nh = max(nh, self.minimumHeight())
+            x = max(scr.left(), min(cx - nw // 2, scr.left() + scr.width() - nw))
+            y = max(scr.top(), min(cy - nh // 2, scr.top() + scr.height() - nh))
+            self.setGeometry(x, y, nw, nh)
         self._save_conf(zoom=nz)
 
     def _rebuild_with_zoom(self, nz):
-        """换缩放：保住字段内容/日志/进度，重建整棵界面树。"""
+        """换缩放：保住字段内容/日志/进度/当前页，重建整棵界面树。"""
         keep = {
             "pdf": self.ed_pdf.text(), "out": self.ed_out.text(), "seed": self.ed_seed.text(),
             "base": self.ed_base.text(), "model": self.ed_model.text(), "key": self.ed_key.text(),
@@ -1236,9 +1323,12 @@ class AppWindow(QMainWindow):
             "pct": self.pct, "status": self.status, "status_bad": self.status_bad,
             "gstatus": self.lb_gstatus.text(), "gactive": self.lb_gactive.text(),
             "gchar": self.ed_gchar.text(),
+            "page": self.stack.currentIndex(),
         }
         self.zoom = nz
         self._build_ui()
+        if keep.get("page") == 1:
+            self._switch_now(1)
         self.ed_pdf.setText(keep["pdf"])
         self.ed_out.setText(keep["out"])
         self.ed_seed.setText(keep["seed"])

@@ -232,12 +232,21 @@ def dir_name_for(ch: str) -> str:
     return "x%04X" % ord(ch)
 
 
-def _png_files_in(d: str) -> list[str]:
+def _png_files_in(d: str, ch: str) -> list[str]:
+    """只认 <字符>_<数字>.png（同 src/glyphs.py），排除 _contact.png / meta.png 等合并大图。"""
+    import re
+    pat = re.compile(r"^%s_(\d+)\.png$" % re.escape(ch))
     try:
-        names = [n for n in os.listdir(d) if n.lower().endswith(".png")]
+        names = os.listdir(d)
     except OSError:
         return []
-    return [os.path.join(d, n) for n in sorted(names)]
+    found = []
+    for n in names:
+        m = pat.match(n)
+        if m and os.path.isfile(os.path.join(d, n)):
+            found.append((int(m.group(1)), os.path.join(d, n)))
+    found.sort(key=lambda t: t[0])
+    return [p for _, p in found]
 
 
 def scan_glyph_chars() -> list[dict]:
@@ -253,7 +262,7 @@ def scan_glyph_chars() -> list[dict]:
                 ch = char_from_dir(name)
                 if ch is None:
                     continue
-                imgs = _png_files_in(d)
+                imgs = _png_files_in(d, ch)
                 if imgs:
                     out[ch] = imgs
         except OSError:

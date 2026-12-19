@@ -73,9 +73,8 @@ class Sticker:
 def glyph_offset_for(glyph_offsets: dict | None, letter: str) -> tuple[int, int]:
     """按字符取偏移量：(dx, dy)。
 
-    偏移量存四个方向的像素值（上/下/左/右），坐标轴上
-        dx = 右 - 左
-        dy = 下 - 上
+    新格式 {x, y}：x 正数向右、负数向左；y 正数向下、负数向上。
+    旧格式 {up, down, left, right} 也认：dx = 右 - 左，dy = 下 - 上。
     没有配置就是 (0, 0)，原有贴图位置完全不变。
     """
     if not glyph_offsets:
@@ -84,6 +83,10 @@ def glyph_offset_for(glyph_offsets: dict | None, letter: str) -> tuple[int, int]
     if not isinstance(o, dict):
         return 0, 0
     try:
+        if "x" in o or "y" in o:
+            dx = int(round(float(o.get("x", 0) or 0)))
+            dy = int(round(float(o.get("y", 0) or 0)))
+            return dx, dy
         dx = int(round(float(o.get("right", 0) or 0))) - int(round(float(o.get("left", 0) or 0)))
         dy = int(round(float(o.get("down", 0) or 0))) - int(round(float(o.get("up", 0) or 0)))
     except (TypeError, ValueError):

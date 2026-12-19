@@ -16,8 +16,8 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import Qt, QTimer, QVariantAnimation, QEasingCurve, QRectF, QPointF, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath, QRadialGradient, QPixmap
+from PySide6.QtCore import Qt, QTimer, QVariantAnimation, QEasingCurve, QRectF, QPointF, QTimer, QPoint
+from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath, QRadialGradient, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 
@@ -125,6 +125,13 @@ class FxPage(QWidget):
     def child(self) -> QWidget:
         return self._child
 
+    def _snapshot(self) -> QPixmap:
+        """把子控件画成一张透明底快照（不画调色板背景，否则动画期间会先闪一片浅灰/白）。"""
+        pm = QPixmap(self._child.size())
+        pm.fill(Qt.transparent)
+        self._child.render(pm, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        return pm
+
     def show_now(self):
         """不做动画直接显示子控件（截图 / 减少动态时用）。"""
         if self._driver is not None:
@@ -164,7 +171,7 @@ class FxPage(QWidget):
             self._child.show()
             self.update()
             return False
-        self._pix = self._child.grab()
+        self._pix = self._snapshot()
         self._child.hide()
         self._animating = True
         self._apply(0.0, from_scale, from_dy, False)
@@ -186,7 +193,7 @@ class FxPage(QWidget):
             if on_done:
                 on_done()
             return
-        self._pix = self._child.grab()
+        self._pix = self._snapshot()
         self._child.hide()
         self._animating = True
         self._apply(0.0, 1.0, 0.0, True)

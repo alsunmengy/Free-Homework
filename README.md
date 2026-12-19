@@ -967,14 +967,19 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 
 ### 16.4 弹出式「字符偏移」菜单
 
-- 字符列表（读盘扫描 `Answer/` + `%APPDATA%\FreeHomework\glyphs`，用户覆盖内置）→ 右侧实时预览
-  （白纸 + 稿线 + 虚线格 + 当前字符字形 PNG，按偏移实时移动）。
-- 每个字符四个方向：`上（前）` / `下（后）` / `左` / `右`，每项都是 **QSpinBox 输入框 + QSlider 滑块**（0..80 px）。
-- 落盘：`%APPDATA%\FreeHomework\glyph_offsets.json`，形如 `{"A":{"up":0,"down":0,"left":0,"right":20}}`。
+- 字符列表（读盘扫描 `Answer/` + `%APPDATA%\FreeHomework\glyphs`，用户覆盖内置；只认 `<字符>_<数字>.png`，
+  不会把 `_contact.png` 这类合并大图当成单字）→ 右侧实时预览（白纸 + 稿线 + 虚线格 + 当前字符字形 PNG）。
+- 预览里上下左右各放一个别的字做参照（淡一点、小一号、不跟着偏移），一眼能看出当前字偏了多少。
+- 两个轴各一行：**左右**与**上下**，每行 **QSpinBox 输入框 + QSlider 滑块**，范围 −80..+80、默认居中 0；
+  左右：负数=左、正数=右；上下：负数=上、正数=下。
+- 落盘：`%APPDATA%\FreeHomework\glyph_offsets.json`，形如 `{"A":{"x":20,"y":-10}}`；
+  旧的四方向格式 `{"up":..,"down":..,"left":..,"right":..}` 读入时自动归一（`x=right-left`、`y=down-up`）。
 - 生效：`tools/compose.py --glyph-offsets <json>`（`gui_run.py` 自动传入；不传则在文件存在时默认读同一路径）。
-  `src/compose.py::glyph_offset_for` 把四方向换成 `dx = right - left`、`dy = down - up`，贴图坐标直接加，
+  `src/compose.py::glyph_offset_for` 直接取 `x`/`y`（兼容旧格式），贴图坐标直接加，
   并写进 `placement.json` 每条贴纸的 `dx`/`dy`（默认 0，位置与旧版逐字节一致）。
-  实测：`A{right:20,up:10}` → 30 个 A 贴纸 x+20 y-10，`B{left:8,down:5}` → x-8 y+5，其余不动，0 条偏差。
+  实测：`A{x:20,y:-10}` → 30 个 A 贴纸 x+20 y-10，`B{x:-8,y:5}` → x-8 y+5，其余不动，0 条偏差。
+- 界面缩放（右上角胶囊）会把窗口按比例一起放大；屏幕放不下就拒绝并提示（同原 C++），
+  重建界面时旧的中心控件会先摘掉删除，不会叠出两层。动画期间页面快照是透明底的（不闪白背景）。
 
 ### 16.5 彩纸礼花爆开（Confetti burst）
 
