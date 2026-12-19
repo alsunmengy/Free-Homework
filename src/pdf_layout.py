@@ -25,6 +25,14 @@ PAGE_RE = re.compile(r'<page width="([\d.\-]+)" height="([\d.\-]+)">')
 NUM_RE = re.compile(r"^(\d{1,3})[.．]\s*$")          # 选项行行首： "41."
 INLINE_RE = re.compile(r"^(\d{1,3})[.．]?_{2,}")      # 正文里的 "41.______"
 
+# ---- 答题位置（答题区 / 括号 / 横线）检测 ----
+BRACKET_PAIR_RE = re.compile(r"^[（(][）)]$")          # 空括号（空白已被 pdfio 去掉）
+BRACKET_OPEN = ("（", "(")
+BRACKET_CLOSE = ("）", ")")
+LABEL_RE = re.compile(r"(答题区|答题处|作答区|作答处|答案区|答题框|答题栏)")
+UNDER_RE = re.compile(r"_{2,}")
+ANCHOR_KINDS = ("answer_area", "brackets", "underline")
+
 
 class LayoutError(Exception):
     pass
@@ -90,6 +98,214 @@ def _left_edge(im, y0pt: float, y1pt: float, x_stop_pt: float, scale: float) -> 
     return None if best is None else best / scale
 
 
+def extract_drawings(pdf: str) -> dict[int, dict]:
+    """用 PyMuPDF 读页面上的矢量线/矩形（横线、答题框）。
+
+    没有 PyMuPDF 时返回空（只靠文本层的下划线检测）。
+    返回 {page: {"lines": [(x0,y0,x1,y1)...], "rects": [(x0,y0,x1,y1)...]}}，单位 pt、左上原点。
+    """
+    try:
+        fitz = pdfio._fitz()
+    except Exception:
+        return {}
+    out: dict[int, dict] = {}
+    try:
+        with fitz.open(pdf) as doc:
+            for i, page in enumerate(doc, start=1):
+                lines: list[tuple] = []
+                rects: list[tuple] = []
+                try:
+                    for d in page.get_drawings():
+                        for it in d.get("items", []):
+                            try:
+                                if it[0] == "l":
+                                    p1, p2 = it[1], it[2]
+                                    if abs(p1.y - p2.y) <= 1.5 and abs(p1.x - p2.x) >= 12:
+                                        y = (p1.y + p2.y) / 2.0
+                                        lines.append((min(p1.x, p2.x), y, max(p1.x, p2.x), y))
+                                elif it[0] == "re":
+                                    r = it[1]
+                                    rects.append((r.x0, r.y0, r.x1, r.y1))
+                            except Exception:
+                                continue
+                except Exception:
+                    pass
+                out[i] = {"lines": lines, "rects": rects}
+    except Exception:
+        return {}
+    return out
+
+
+def _tok_text(t: str) -> str:
+    return "".join(t.split()).replace("\u3000", "")
+
+
+def _pick_bracket(tokens: list, qbbox) -> list[float] | None:
+    """在本块里找空的括号对（（ ）/( )/（   ）），返回括号之间的空白矩形（pt）。"""
+    qh = max(1.0, qbbox[3] - qbbox[1])
+    best = None
+    toks = sorted(tokens, key=lambda w: (round(w[1], 1), w[0]))
+
+    def consider(cand, y0):
+        nonlocal best
+        if cand is None:
+            return
+        score = (0 if abs(y0 - qbbox[1]) <= qh * 1.2 else 1, abs(y0 - qbbox[1]), cand[0])
+        if best is None or score < best[0]:
+            best = (score, cand)
+
+    for i, (x0, y0, x1, y1, text) in enumerate(toks):
+        compact = _tok_text(text)
+        if not compact:
+            continue
+        th = max(1.0, y1 - y0)
+        n = max(1, len(compact))
+        # 同一个 token 里就有一对空括号：…（ ）/…（）
+        m = re.search(r"[（(][）)]", compact)
+        if m:
+            cx0 = x0 + (x1 - x0) * (m.start() / n)
+            cx1 = x0 + (x1 - x0) * (m.end() / n)
+            inset = max(1.5, th * 0.42)
+            if cx1 - cx0 - 2 * inset > 1.0:
+                consider((cx0 + inset, y0, cx1 - inset, y1), y0)
+                continue
+        # 开括号在 token 末尾（…正确的是（），闭括号在后面的 token 开头（ ））
+        if compact.endswith(BRACKET_OPEN):
+            for j in range(i + 1, len(toks)):
+                nx0, ny0, nx1, ny1, nt = toks[j]
+                if abs(ny0 - y0) > max(3.0, th * 0.8):
+                    continue
+                if nx0 < x1:
+                    continue
+                if _tok_text(nt).startswith(BRACKET_CLOSE) and 0 <= nx0 - x1 <= 200:
+                    consider((x1 + 1.0, y0, nx0 - 1.0, ny1), y0)
+                break
+    return list(best[1]) if best else None
+
+
+def _pick_underline(tokens: list, lines: list, qbbox, block_bottom: float) -> list[float] | None:
+    """找横线：文本里的 ___ 优先；没有再看矢量横线。"""
+    qh = max(1.0, qbbox[3] - qbbox[1])
+    best = None
+    for (x0, y0, x1, y1, text) in tokens:
+        m = UNDER_RE.search(text)
+        if not m:
+            continue
+        n = max(1, len(text))
+        ux0 = x0 + (x1 - x0) * (m.start() / n)
+        ux1 = x0 + (x1 - x0) * (m.end() / n)
+        if ux1 - ux0 < 6.0:
+            continue
+        score = (0 if abs(y0 - qbbox[1]) <= qh * 1.3 else 1, y0)
+        if best is None or score < best[0]:
+            best = (score, (ux0, y0, ux1, y1))
+    if best is not None:
+        return list(best[1])
+    # 矢量横线：本块内、题号右侧、靠上的一条
+    lim = min(block_bottom, qbbox[1] + qh * 8.0)
+    for (lx0, ly, lx1, _ly1) in sorted(lines, key=lambda t: (t[1], t[0])):
+        if ly < qbbox[1] - 2 or ly > lim:
+            continue
+        if lx1 <= qbbox[0] + 2:
+            continue
+        h = max(9.0, qh * 0.85)
+        return [max(lx0, qbbox[0] + 2), ly - h, lx1, ly]
+    return None
+
+
+def _pick_answer_area(tokens: list, rects: list, qbbox, block_bottom: float,
+                      page_w: float) -> list[float] | None:
+    """找答题区：优先「答题区」等文字标签旁的框；其次本块内一个空的方框。"""
+    qh = max(1.0, qbbox[3] - qbbox[1])
+    labels = [t for t in tokens if LABEL_RE.search(t[4])]
+
+    def contains(rect, cx, cy):
+        return rect[0] - 2 <= cx <= rect[2] + 2 and rect[1] - 2 <= cy <= rect[3] + 2
+
+    for (lx0, ly0, lx1, ly1, _txt) in labels:
+        cx, cy = (lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0
+        cand = None
+        for r in rects:
+            w, h = r[2] - r[0], r[3] - r[1]
+            if w < 20 or h < 8:
+                continue
+            if contains(r, cx, cy):
+                cand = r
+                break
+            # 标签在框的左侧/上方
+            if abs(r[0] - lx1) <= 80 and r[1] - 10 <= ly1 and r[3] >= ly0 - 10:
+                cand = r
+                break
+        if cand is not None:
+            return [cand[0] + 3, cand[1] + 3, max(cand[0] + 4, cand[2] - 3), max(cand[1] + 4, cand[3] - 3)]
+        # 没有框：标签右边留白当作答区
+        return [lx1 + 4.0, ly0, min(page_w - 15.0, lx1 + 4.0 + max(80.0, qh * 12)), ly1]
+
+    # 没有标签：本块里找一个不含任何文字的矩形框（靠近题号行）
+    for r in sorted(rects, key=lambda t: (t[1], t[0])):
+        w, h = r[2] - r[0], r[3] - r[1]
+        if w < 40 or h < 14:
+            continue
+        if r[1] < qbbox[1] - qh * 0.5 or r[3] > block_bottom:
+            continue
+        if r[0] < qbbox[0] - 4:
+            continue
+        has_word = False
+        for t in tokens:
+            tx, ty = (t[0] + t[2]) / 2.0, (t[1] + t[3]) / 2.0
+            if r[0] <= tx <= r[2] and r[1] <= ty <= r[3]:
+                has_word = True
+                break
+        if has_word:
+            continue
+        return [r[0] + 3, r[1] + 3, max(r[0] + 4, r[2] - 3), max(r[1] + 4, r[3] - 3)]
+    return None
+
+
+def detect_anchors(words: list[tuple], drawings: dict[int, dict], questions: list[dict],
+                   page_size: tuple[float, float]) -> None:
+    """给每道题补上可选的答题位置锚点（pt 坐标，原地修改 questions）。
+
+    只做几何检测（文本层词框 + 矢量线/矩形），不做 OCR、不猜内容。
+    没有检测到的类型不写或写 None。
+    """
+    W, H = float(page_size[0]), float(page_size[1])
+    by_page: dict[int, list[tuple]] = {}
+    for w in words:
+        by_page.setdefault(w[0], []).append(w)
+
+    # 每页按题号 y 排序，确定每道题的「块」到下一题之前为止
+    pages: dict[int, list[dict]] = {}
+    for q in questions:
+        pages.setdefault(q["page"], []).append(q)
+    for page, qs in pages.items():
+        qs.sort(key=lambda q: (q["bbox"][1], q["bbox"][0]))
+        page_words = by_page.get(page, [])
+        dr = drawings.get(page, {"lines": [], "rects": []})
+        for i, q in enumerate(qs):
+            bbox = q["bbox"]
+            qh = max(1.0, bbox[3] - bbox[1])
+            block_bottom = qs[i + 1]["bbox"][1] - 2.0 if i + 1 < len(qs) else H - 4.0
+            # 本块内的词：题号所在行起，到下一题之前；水平方向在题号左边（num_left）右侧
+            x_min = q.get("num_left", bbox[0]) - 6.0
+            tokens = [(w[1], w[2], w[3], w[4], w[5]) for w in page_words
+                      if w[2] >= bbox[1] - qh * 0.9 and w[2] < block_bottom and w[3] >= x_min]
+            lines = [ln for ln in dr.get("lines", []) if ln[1] >= bbox[1] - qh and ln[1] < block_bottom]
+            rects = [r for r in dr.get("rects", [])
+                     if r[3] >= bbox[1] - qh and r[1] < block_bottom and r[2] >= x_min]
+            anchors = {}
+            a1 = _pick_answer_area(tokens, rects, bbox, block_bottom, W)
+            if a1:
+                anchors["answer_area"] = [round(v, 2) for v in a1]
+            a2 = _pick_bracket(tokens, bbox)
+            if a2:
+                anchors["brackets"] = [round(v, 2) for v in a2]
+            a3 = _pick_underline(tokens, lines, bbox, block_bottom)
+            if a3:
+                anchors["underline"] = [round(v, 2) for v in a3]
+            q["anchors"] = anchors
+
+
 def build(pdf: str, out: str, max_x: float = 100.0, min_height: float = 12.0,
           allow_inline: bool = False, ink_dpi: int = 150) -> dict:
     words, page_size = extract_words(pdf)
@@ -138,6 +354,12 @@ def build(pdf: str, out: str, max_x: float = 100.0, min_height: float = 12.0,
         "page_size": [round(page_size[0], 2), round(page_size[1], 2)],
         "questions": questions,
     }
+    # 给每题补上可选的答题位置锚点（答题区 / 括号 / 横线）
+    try:
+        detect_anchors(words, extract_drawings(pdf), questions, page_size)
+    except Exception:
+        for q in questions:
+            q.setdefault("anchors", {})
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     import json
     with open(out, "w", encoding="utf-8") as f:

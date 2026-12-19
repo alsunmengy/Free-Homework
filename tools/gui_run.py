@@ -130,6 +130,8 @@ def main() -> int:
     ap.add_argument("--config", default=None, help="配置文件路径")
     ap.add_argument("--skip-llm", action="store_true", help="复用 --answers 指定的 answer.json，不调模型")
     ap.add_argument("--answers", default=None, help="--skip-llm 时要复用的 answer.json")
+    ap.add_argument("--anchor-priority", default=None,
+                    help="答题位置优先级（逗号分隔）；默认读 gui.json 的 anchorPriority，再退 answer_area,brackets,underline,number_before")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -224,6 +226,20 @@ def main() -> int:
                                 "FreeHomework", "glyph_offsets.json")
     if os.path.isfile(offsets_path):
         cmd += ["--glyph-offsets", offsets_path]
+    # 答题位置优先级：显式参数 > gui.json 的 anchorPriority > 默认（答题区→括号→横线→题号前）
+    prio = args.anchor_priority
+    if not prio:
+        try:
+            gui_json = os.path.join(os.path.dirname(offsets_path), "gui.json")
+            with open(gui_json, encoding="utf-8") as f:
+                val = json.load(f).get("anchorPriority")
+            if isinstance(val, list) and val:
+                prio = ",".join(str(x) for x in val)
+        except Exception:
+            prio = None
+    if prio:
+        cmd += ["--anchor-priority", prio]
+        say(f"[答题位置] 优先级：{prio}")
     rc = run_child(cmd)
     if rc != 0:
         print("@@ERROR|贴图失败，详见上方日志", flush=True)

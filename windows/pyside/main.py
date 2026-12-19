@@ -139,6 +139,9 @@ QScrollBar::handle:vertical {{ background: #2a2a30; border-radius: 5px; min-heig
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QFrame#menupanel {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1b1b20, stop:1 #131316);
                    border: 1px solid rgba(250,250,250,0.16); border-radius: {f(18)}; }}
+QFrame#anchorRow {{ background: #16161b; border: 1px solid rgba(250,250,250,0.09);
+                   border-radius: {f(10)}; }}
+QPushButton#arrowbtn {{ padding: 0; font-size: {f(15)}; color: #c8c8cd; }}
 QLabel#menutitle {{ font-size:{f(19)}; }}
 QLabel#menuhint {{ font-size:{f(12)}; color:#96969d; }}
 QLabel#previewchar {{ font-family:"{MONO}"; font-size:{f(30)}; color:#fafafa; }}
@@ -742,6 +745,215 @@ class OffsetDialog(QDialog):
         self.close_animated()
 
 
+# ============================================================ 答题位置顺序（弹出式）
+
+ANCHOR_ITEMS = [
+    ("answer_area", "答题区", "试卷上标出的答题区（「答题区」等文字旁的框，或本块里的空方框）"),
+    ("brackets", "括号", "题干里的空括号（ ）"),
+    ("underline", "横线", "____ 或下划线的位置"),
+    ("number_before", "题号前", "题号左侧（原来的位置，兜底）"),
+]
+
+
+class AnchorDialog(QDialog):
+    """弹出式「答题位置顺序」菜单：↑↓ 调整「答题区 / 括号 / 横线 / 题号前」的优先级。"""
+
+    def __init__(self, parent, anim_enabled=True):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.anim_enabled = anim_enabled
+        self._anim = None
+        self._closing = False
+        par = parent
+        cur = (getattr(par, "conf", {}) or {}).get("anchorPriority") if par is not None else None
+        self._order = self._norm(cur)
+        self._S = float(getattr(par, "zoom", 1.0) or 1.0) if par is not None else 1.0
+        self._build()
+        self._render_rows()
+
+    @staticmethod
+    def _norm(order) -> list:
+        keys = [k for k, _, _ in ANCHOR_ITEMS]
+        out = []
+        if isinstance(order, list):
+            for x in order:
+                if x in keys and x not in out:
+                    out.append(x)
+        for k in keys:
+            if k not in out:
+                out.append(k)
+        return out
+
+    def _build(self):
+        S = self._S
+
+        def px(v):
+            return int(round(v * S))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.panel = QFrame()
+        self.panel.setObjectName("menupanel")
+        outer.addWidget(self.panel)
+        self.resize(px(560), px(380))
+        self.setMinimumSize(int(px(560) * 0.8), int(px(380) * 0.8))
+
+        lay = QVBoxLayout(self.panel)
+        lay.setContentsMargins(px(22), px(20), px(22), px(18))
+        lay.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setSpacing(px(12))
+        tcol = QVBoxLayout()
+        tcol.setSpacing(px(6))
+        title = QLabel("答题位置顺序")
+        title.setObjectName("menutitle")
+        hint = QLabel("每道题的答题位置由模型生成答案时自己决定（answer_area / brackets / underline / number_before）；这里设的是模型没给或位置不可用时按顺序兜底。用 ↑ ↓ 调整顺序。")
+        hint.setObjectName("menuhint")
+        hint.setWordWrap(True)
+        tcol.addWidget(title)
+        tcol.addWidget(hint)
+        head.addLayout(tcol, 1)
+        self.btnClose = QPushButton("×")
+        self.btnClose.setObjectName("closebtn")
+        self.btnClose.setFixedSize(px(34), px(34))
+        self.btnClose.setProperty("ghost", True)
+        self.btnClose.clicked.connect(self.close_animated)
+        head.addWidget(self.btnClose, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        self.rows_host = QWidget()
+        self.rows_lay = QVBoxLayout(self.rows_host)
+        self.rows_lay.setContentsMargins(0, px(14), 0, 0)
+        self.rows_lay.setSpacing(px(8))
+        lay.addWidget(self.rows_host, 1)
+
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.btnDone = QPushButton("完成")
+        self.btnDone.setProperty("primary", True)
+        self.btnDone.clicked.connect(self.close_animated)
+        actions.addWidget(self.btnDone)
+        lay.addLayout(actions)
+
+    def _render_rows(self):
+        while self.rows_lay.count():
+            it = self.rows_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        sf = self._S
+
+        def S(v):
+            return int(round(v * sf))
+
+        info = {k: (t, d) for k, t, d in ANCHOR_ITEMS}
+        self._row_widgets = []
+        for i, key in enumerate(self._order):
+            row = QFrame()
+            row.setObjectName("anchorRow")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(S(12), S(8), S(10), S(8))
+            rl.setSpacing(S(10))
+            num = QLabel("%d" % (i + 1))
+            num.setObjectName("idx")
+            num.setFixedWidth(S(14))
+            t, d = info[key]
+            tl = QLabel(t)
+            tl.setStyleSheet("font-size:%dpx;color:#fafafa;" % S(15))
+            tl.setFixedWidth(S(66))
+            dl = QLabel(d)
+            dl.setObjectName("hintinline")
+            dl.setWordWrap(True)
+            up = QPushButton("↑")
+            up.setProperty("ghost", True)
+            up.setObjectName("arrowbtn")
+            up.setFixedSize(S(30), S(30))
+            up.setEnabled(i > 0)
+            up.clicked.connect(lambda _=False, idx=i: self._move(idx, -1))
+            dn = QPushButton("↓")
+            dn.setProperty("ghost", True)
+            dn.setObjectName("arrowbtn")
+            dn.setFixedSize(S(30), S(30))
+            dn.setEnabled(i < len(self._order) - 1)
+            dn.clicked.connect(lambda _=False, idx=i: self._move(idx, 1))
+            rl.addWidget(num)
+            rl.addWidget(tl)
+            rl.addWidget(dl, 1)
+            rl.addWidget(up)
+            rl.addWidget(dn)
+            self.rows_lay.addWidget(row)
+            self._row_widgets.append(row)
+        self.rows_lay.addStretch(1)
+
+    def _move(self, i, delta):
+        j = i + delta
+        if not (0 <= j < len(self._order)):
+            return
+        self._order[i], self._order[j] = self._order[j], self._order[i]
+        self._render_rows()
+        par = self.parent()
+        if par is not None and hasattr(par, "_save_conf"):
+            par._save_conf(anchorPriority=list(self._order))
+
+    def order(self) -> list:
+        return list(self._order)
+
+    def open_animated(self):
+        par = self.parent()
+        if par is not None:
+            g = par.window().geometry()
+            self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
+        self.setWindowOpacity(0.0)
+        self.show()
+        if not self.anim_enabled or effects.reduced_motion():
+            self.setWindowOpacity(1.0)
+            return
+        full = QRect(self.geometry())
+        cx, cy = full.center().x(), full.center().y()
+        bw, bh = full.width(), full.height()
+
+        def frame(t):
+            x = effects.spring_value(t)
+            w = int(bw * (0.92 + 0.08 * x))
+            h = int(bh * (0.92 + 0.08 * x))
+            self.setGeometry(cx - w // 2, cy - h // 2, w, h)
+            self.setWindowOpacity(max(0.0, min(1.0, x / 0.55)))
+
+        self._anim = effects.SpringDriver(self, 600, frame,
+                                          lambda: (self.setGeometry(full), self.setWindowOpacity(1.0)))
+        self._anim.start()
+
+    def close_animated(self):
+        if self._closing:
+            return
+        self._closing = True
+        if not self.anim_enabled or effects.reduced_motion():
+            self.accept()
+            return
+        full = QRect(self.geometry())
+        cx, cy = full.center().x(), full.center().y()
+        bw, bh = full.width(), full.height()
+
+        def frame(t):
+            e = t * t
+            w = int(bw * (1.0 - 0.07 * e))
+            h = int(bh * (1.0 - 0.07 * e))
+            self.setGeometry(cx - w // 2, cy - h // 2, w, h)
+            self.setWindowOpacity(max(0.0, 1.0 - e))
+
+        self._anim = effects.SpringDriver(self, 200, frame, self.accept)
+        self._anim.start()
+
+    def reject(self):
+        if self._closing:
+            super().reject()
+            return
+        self.close_animated()
+
+
 # ============================================================ 主窗口
 
 class AppWindow(QMainWindow):
@@ -884,6 +1096,10 @@ class AppWindow(QMainWindow):
 
         hright = QHBoxLayout()
         hright.setSpacing(S(10))
+        self.btn_anchor_menu = QPushButton("答题位置…")
+        self.btn_anchor_menu.setProperty("ghost", True)
+        self.btn_anchor_menu.setFixedHeight(S(30))
+        self.btn_anchor_menu.clicked.connect(self.open_anchor_menu)
         self.btn_offset_menu = QPushButton("字符偏移…")
         self.btn_offset_menu.setProperty("ghost", True)
         self.btn_offset_menu.setFixedHeight(S(30))
@@ -893,6 +1109,7 @@ class AppWindow(QMainWindow):
         self.btn_zoom.setFixedHeight(S(30))
         self.btn_zoom.setCursor(Qt.PointingHandCursor)
         self.btn_zoom.clicked.connect(self.cycle_zoom)
+        hright.addWidget(self.btn_anchor_menu)
         hright.addWidget(self.btn_offset_menu)
         hright.addWidget(self.btn_zoom)
         head.addLayout(hleft, 1)
@@ -1479,7 +1696,9 @@ class AppWindow(QMainWindow):
 
         out_root = self.ed_out.text().strip() or backend.default_out_dir()
         cfg = backend.write_llm_config(base, model)
-        cmd = backend.run_cmd(pdf, out_root, self.ed_seed.text().strip(), skip, cfg)
+        prio = self.conf.get("anchorPriority") or backend.DEFAULT_ANCHOR_PRIORITY
+        cmd = backend.run_cmd(pdf, out_root, self.ed_seed.text().strip(), skip, cfg,
+                              anchor_priority=prio)
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUTF8", "1")
@@ -1779,6 +1998,16 @@ class AppWindow(QMainWindow):
             return
         dlg = OffsetDialog(self, anim_enabled=self.anim_enabled)
         self.offset_dialog = dlg
+        self.active_dialog = dlg
+        dlg.open_animated()
+        dlg.exec()
+
+    def open_anchor_menu(self):
+        if self.running or self.glyph_busy:
+            return
+        dlg = AnchorDialog(self, anim_enabled=self.anim_enabled)
+        self.anchor_dialog = dlg
+        self.active_dialog = dlg
         dlg.open_animated()
         dlg.exec()
 
@@ -1793,13 +2022,16 @@ class AppWindow(QMainWindow):
             (self.fx_glyph if self.stack.currentIndex() == 1 else self.fx_main).play_in(640)
         if self.opts.get("open_offsets_menu"):
             QTimer.singleShot(50, self.open_offset_menu)
+        if self.opts.get("open_anchor_menu"):
+            QTimer.singleShot(50, self.open_anchor_menu)
 
 
 # ============================================================ 入口
 
 def parse_args(argv):
     opts = {"page": None, "size": None, "zoom": None, "screenshot": None,
-            "no_anim": False, "open_offsets_menu": False, "dump_confetti": None,
+            "no_anim": False, "open_offsets_menu": False, "open_anchor_menu": False,
+            "dump_confetti": None,
             "no_show": False}
     i = 0
     while i < len(argv):
@@ -1825,6 +2057,8 @@ def parse_args(argv):
             opts["dump_confetti"] = argv[i + 1]; i += 2
         elif a == "--open-offsets-menu":
             opts["open_offsets_menu"] = True; i += 1
+        elif a == "--open-anchor-menu":
+            opts["open_anchor_menu"] = True; i += 1
         elif a == "--no-anim":
             opts["no_anim"] = True; i += 1
         else:
@@ -1875,9 +2109,9 @@ def main() -> int:
 def _do_screenshot(app, win, path):
     for _ in range(4):
         app.processEvents()
-    dlg = getattr(win, "offset_dialog", None)
+    dlg = getattr(win, "active_dialog", None)
     if dlg is not None and dlg.isVisible():
-        # 截图模式同时打开着「字符偏移」菜单：抓菜单本身
+        # 截图模式同时打开着某个弹出菜单：抓菜单本身
         dlg.grab().save(path)
         try:
             dlg.accept()

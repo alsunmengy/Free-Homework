@@ -957,6 +957,8 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 
 ![v1.1.0 字符偏移菜单](docs/windows/ui-v1.1.0-offsets.png)
 
+![v1.1.0 答题位置顺序](docs/windows/ui-v1.1.0-anchor.png)
+
 ### 16.3 动效（`windows/pyside/effects.py`）
 
 | 项 | 实现 |
@@ -980,6 +982,22 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
   实测：`A{x:20,y:-10}` → 30 个 A 贴纸 x+20 y-10，`B{x:-8,y:5}` → x-8 y+5，其余不动，0 条偏差。
 - 界面缩放（右上角胶囊）会把窗口按比例一起放大；屏幕放不下就拒绝并提示（同原 C++），
   重建界面时旧的中心控件会先摘掉删除，不会叠出两层。动画期间页面快照是透明底的（不闪白背景）。
+
+#### 16.4.1 答题位置：模型每次自己决定（写进提示词）
+
+- `prompts/answer_prompt.md` 增加「答题位置 anchor」一节：每题从 `answer_area / brackets / underline /
+  number_before` 里自己选一个，写进返回记录的 `anchor` 字段（要求只能是题目「可用答题位置」里列出的值）。
+- `tools/generate_answers.py` 的 user message 里多一段「每题可用答题位置」（`- p1-41 → brackets, number_before`），
+  由 `layout.json` 的 `anchors` 生成；`answers.py::normalize_anchor` 校验（非法值 / 该题没检测到该位置 →
+  写 warning 并忽略），写进 `answer.json` 每题的 `anchor`。
+- `src/compose.py`：**优先用 `answer.json` 里逐题的 `anchor`**；没给或不可用才退回用户在「答题位置…」菜单
+  里设的优先级（`anchor_priority`）；页面检测不到任何锚点时照旧贴题号左侧。
+- 「答题位置…」弹窗仍是兜底顺序（题干里说明模型决定优先）；改顺序存 `gui.json` 的 `anchorPriority`，
+  经 `gui_run.py --anchor-priority` 传给 `compose.py`。
+- 验证：用 `tools/mock_llm_server.py`（已支持按「可用答题位置」回填 anchor）跑通
+  `generate_answers.py` → `answer.json`（p1-1 brackets / p1-2 underline / p1-3 answer_area / p1-4 number_before）
+  → `compose.py` 即使把优先级设成 `number_before` 打头，贴出的仍按模型选的 anchor；
+  `normalize_anchor` 对 `bogus` / 题目上不存在的位置返回 None 并记 warning。
 
 ### 16.5 彩纸礼花爆开（Confetti burst）
 

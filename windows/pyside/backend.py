@@ -323,8 +323,11 @@ def parse_glyph_summary(path: str | None = None) -> dict:
 
 # ------------------------------------------------------------------ 命令构造
 
+DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "number_before"]
+
+
 def run_cmd(pdf: str, out_root: str, seed: str = "", skip_llm: bool = False,
-            config_path: str = "") -> list[str]:
+            config_path: str = "", anchor_priority: list[str] | None = None) -> list[str]:
     """主流程命令（同原 C++ 的 StartRun 拼法）。"""
     cmd = [python_exe(), "-u", os.path.join(TOOLS_DIR, "gui_run.py"),
            "--pdf", pdf, "--out-root", out_root]
@@ -335,6 +338,8 @@ def run_cmd(pdf: str, out_root: str, seed: str = "", skip_llm: bool = False,
     if skip_llm:
         ans = os.path.join(os.path.dirname(pdf), "answer.json")
         cmd += ["--skip-llm", "--answers", ans]
+    if anchor_priority:
+        cmd += ["--anchor-priority", ",".join(str(x) for x in anchor_priority)]
     return cmd
 
 

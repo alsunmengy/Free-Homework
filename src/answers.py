@@ -47,6 +47,39 @@ def is_valid_option(ch: str) -> bool:
 
 EASY_WRONG_THRESHOLD = 0.75
 
+# 答题位置类型（模型逐题自选；anchor 由提示词里约定）
+ANCHOR_TYPES = ("answer_area", "brackets", "underline", "number_before")
+ANCHOR_ALIASES = {
+    "答题区": "answer_area", "作答区": "answer_area", "答题处": "answer_area",
+    "answer area": "answer_area", "answerarea": "answer_area",
+    "括号": "brackets", "bracket": "brackets",
+    "横线": "underline", "下划线": "underline", "line": "underline",
+    "题号前": "number_before", "题号前面": "number_before",
+    "numberbefore": "number_before",
+}
+
+
+def normalize_anchor(raw, layout_q: dict, key: str, warnings: list[str]) -> str | None:
+    """模型为这道题选的答题位置（让模型每次自己决定用哪个位置）。
+
+    非法取值、或者这个题目上并不存在该位置（layout 的 anchors 里没有）→ 忽略并警告，
+    贴图阶段会退回用户在界面里设的优先级顺序。
+    """
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    low = s.lower()
+    val = ANCHOR_ALIASES.get(s) or ANCHOR_ALIASES.get(low) or low
+    if val not in ANCHOR_TYPES:
+        warnings.append(f"{key}: 模型给的 anchor={raw!r} 不是合法答题位置，已忽略（按用户优先级）")
+        return None
+    if val != "number_before" and not (layout_q.get("anchors") or {}).get(val):
+        warnings.append(f"{key}: 模型选了 anchor={val}，但本题没有检测到该位置，已忽略（按用户优先级）")
+        return None
+    return val
+
 
 class AnswerError(Exception):
     pass
@@ -141,6 +174,7 @@ def build_records(layout: dict, model_items: list[dict], config, warnings: list[
             raise AnswerError(f"{key}: wrong_answer 和 correct 相同（{join_letters(correct)}），这是无效的易错项")
 
         effective = wrong if easy_wrong else correct
+        anchor = normalize_anchor(item.get("anchor"), q, key, warnings)
 
         questions[key] = {
             "page": q["page"],
@@ -151,6 +185,7 @@ def build_records(layout: dict, model_items: list[dict], config, warnings: list[
             "wrong_answer": join_letters(wrong) if wrong else None,
             "error_rate": round(error_rate, 4),
             "answer": join_letters(effective),
+            "anchor": anchor,
         }
 
     if missing:

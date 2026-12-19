@@ -112,11 +112,20 @@ def main() -> int:
         per_page.setdefault(q["page"], []).append(q["num"])
 
     listing = "\n".join(f"p{page}: {', '.join(nums)}" for page, nums in sorted(per_page.items()))
+    anchor_lines = []
+    for q in layout["questions"]:
+        a = q.get("anchors") or {}
+        avail = [k for k in ("answer_area", "brackets", "underline") if a.get(k)]
+        avail.append("number_before")
+        anchor_lines.append(f"- {q['key']} → {', '.join(avail)}")
+    anchor_table = "\n".join(anchor_lines)
     text = pdf_text(args.pdf)
     user_content = (
         "题目清单（必须逐条作答，题号与页以这里为准；同一题号出现在不同页要分别作答）：\n"
         f"{listing}\n\n"
         f"共 {len(layout['questions'])} 道题。\n\n"
+        "每题可用答题位置（为每道题选一个 anchor，只能从这行列出的值里挑；顺序即推荐优先级）：\n"
+        f"{anchor_table}\n\n"
         "试卷文本（pdftotext -layout 提取，空处用 ___ 或 ____ 表示）：\n"
         f"{text}"
     )

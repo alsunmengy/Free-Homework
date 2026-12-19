@@ -43,6 +43,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=None, help="随机种子；不填则随机并记录到 placement.json")
     ap.add_argument("--glyph-offsets", default=None,
                     help="字符偏移量 JSON（上/下/左/右，像素）；不填则读 %%APPDATA%%\\\\FreeHomework\\\\glyph_offsets.json")
+    ap.add_argument("--anchor-priority", default=None,
+                    help="答题位置优先级，逗号分隔：answer_area,brackets,underline,number_before")
     args = ap.parse_args()
 
     for name, hint in [(args.layout, "python3 tools/pdf_layout.py 试卷.pdf"),
@@ -84,10 +86,13 @@ def main() -> int:
     print(f"[输出] {out_dir}")
     print(f"RUN_DIR={out_dir}")
 
+    offset_parts = [s.strip() for s in (args.anchor_priority or "").split(",") if s.strip()]
+    anchor_priority = offset_parts or None
     try:
         placement = compose_mod.run(layout, answer_data, pages_path, out_dir,
                                     glyph_path, args.dpi, seed,
-                                    glyph_offsets=glyph_offsets)
+                                    glyph_offsets=glyph_offsets,
+                                    anchor_priority=anchor_priority)
     except (compose_mod.ComposeError, glyphs_mod.GlyphError, answers_mod.AnswerError) as e:
         print(f"[失败] {e}", file=sys.stderr)
         return 3
