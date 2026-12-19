@@ -27,7 +27,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LIST_RE = re.compile(r"^p(\d+):\s*(.+)$", re.M)
-ANCHOR_RE = re.compile(r"^-\s*p(\d+)-(\d+)\s*→\s*(.+)$", re.M)
+ANCHOR_RE = re.compile(r"^-\s*p(\d+)-(\d+)\s*→\s*\[(\d+)\s*,\s*(\d+)\]", re.M)
+ANCHOR_NONE_RE = re.compile(r"^-\s*p(\d+)-(\d+)\s*→\s*无可用位置", re.M)
 LEtters = "ABCD"
 
 
@@ -36,8 +37,10 @@ def answers_for(prompt_blob: str) -> dict:
     anchor_opts = {}
     for m in ANCHOR_RE.finditer(listing_part):
         page_no, num = int(m.group(1)), m.group(2)
-        opts = [s.strip() for s in m.group(3).split(",") if s.strip()]
-        anchor_opts[f"p{page_no}-{num}"] = opts
+        loc = [int(m.group(3)), int(m.group(4))]
+        anchor_opts.setdefault(f"p{page_no}-{num}", []).append(loc)
+    for m in ANCHOR_NONE_RE.finditer(listing_part):
+        anchor_opts.setdefault(f"p{int(m.group(1))}-{m.group(2)}", [])
     items = []
     n = 0
     for m in LIST_RE.finditer(listing_part):
@@ -60,8 +63,8 @@ def answers_for(prompt_blob: str) -> dict:
                 correct = correct + " " + extra
                 if easy:
                     wrong = "B" if correct.split()[0] != "B" else "A"
-            opts = anchor_opts.get(f"p{page}-{num}") or ["number_before"]
-            anchor = opts[(h >> 24) % len(opts)]
+            opts = anchor_opts.get(f"p{page}-{num}") or []
+            anchor = opts[(h >> 24) % len(opts)] if opts else "位置待确认"
             items.append({"page": page, "number": num, "correct": correct,
                           "error_rate": rate, "easy_wrong": easy,
                           "wrong_answer": wrong, "anchor": anchor})

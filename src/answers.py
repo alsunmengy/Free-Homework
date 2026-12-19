@@ -47,38 +47,96 @@ def is_valid_option(ch: str) -> bool:
 
 EASY_WRONG_THRESHOLD = 0.75
 
-# 答题位置类型（模型逐题自选；anchor 由提示词里约定）
-ANCHOR_TYPES = ("answer_area", "brackets", "underline", "number_before")
-ANCHOR_ALIASES = {
-    "答题区": "answer_area", "作答区": "answer_area", "答题处": "answer_area",
-    "answer area": "answer_area", "answerarea": "answer_area",
-    "括号": "brackets", "bracket": "brackets",
-    "横线": "underline", "下划线": "underline", "line": "underline",
-    "题号前": "number_before", "题号前面": "number_before",
-    "numberbefore": "number_before",
-}
+# 答题位置：模型逐题自选，用【行,列】坐标表示（提示词里约定，坐标来自该题「可用答题位置」清单）
+ANCHOR_KINDS = ("answer_area", "brackets", "underline", "after_number")
+ANCHOR_PENDING = "位置待确认"
+_PENDING_WORDS = {"位置待确认", "待确认", "位置不明确", "不明确", "pending", "unknown", "n/a", "null"}
+_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
 
-def normalize_anchor(raw, layout_q: dict, key: str, warnings: list[str]) -> str | None:
-    """模型为这道题选的答题位置（让模型每次自己决定用哪个位置）。
+def _parse_loc(raw):
+    """把 anchor 解析成 [行, 列]（1-based）：[4,2]、{"row":4,"col":2}、"4,2"、"第4行第2列" 都认。"""
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            return [int(raw[0]), int(raw[1])]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(raw, dict):
+        r = raw.get("row", raw.get("行"))
+        c = raw.get("col", raw.get("column", raw.get("列")))
+        try:
+            return [int(r), int(c)]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(raw, str):
+        s2 = raw.strip().replace("，", ",").replace(" ", "")
+        m = re.match(r"^\[?(\d+),(\d+)\]?$", s2)
+        if m:
+            return [int(m.group(1)), int(m.group(2))]
+        m = re.match(r"^第?(\d+|[一二三四五六七八九十]+)行第?(\d+|[一二三四五六七八九十]+)列$", s2)
+        if m:
+            r = int(m.group(1)) if m.group(1).isdigit() else _CN_NUM.get(m.group(1))
+            c = int(m.group(2)) if m.group(2).isdigit() else _CN_NUM.get(m.group(2))
+            if r and c:
+                return [r, c]
+    return None
 
-    非法取值、或者这个题目上并不存在该位置（layout 的 anchors 里没有）→ 忽略并警告，
-    贴图阶段会退回用户在界面里设的优先级顺序。
+
+def _cand_locs(layout_q: dict) -> list[list[int]]:
+    a = layout_q.get("anchors") or []
+    out: list[list[int]] = []
+    if isinstance(a, list):
+        for e in a:
+            loc = e.get("loc") if isinstance(e, dict) else None
+            if isinstance(loc, (list, tuple)) and len(loc) == 2:
+                out.append([int(loc[0]), int(loc[1])])
+    return out
+
+
+def _kind_loc(layout_q: dict, kind: str):
+    a = layout_q.get("anchors") or []
+    if isinstance(a, list):
+        for e in a:
+            if isinstance(e, dict) and e.get("kind") == kind and isinstance(e.get("loc"), (list, tuple)):
+                return [int(e["loc"][0]), int(e["loc"][1])]
+    return None
+
+
+def normalize_anchor(raw, layout_q: dict, key: str, warnings: list[str]):
+    """模型为这道题选的答题位置：**【行,列】坐标**（从该题「可用答题位置」清单里原样选）。
+
+    - 合法坐标且在本题候选清单里 → 返回 [行, 列]
+    - "位置待确认" → 返回 ANCHOR_PENDING（贴图阶段按用户兜底优先级，不写题号前）
+    - 坐标不在清单里 / 解析不了 → 记 warning 返回 None（同样按用户优先级兜底）
+    - 兼容旧版 prompt 的语义名（answer_area / brackets / underline / number_before）→ 映射到对应坐标
     """
     if raw is None:
         return None
-    s = str(raw).strip()
-    if not s:
+    if isinstance(raw, str) and raw.strip().lower() in _PENDING_WORDS:
+        return ANCHOR_PENDING
+    loc = _parse_loc(raw)
+    if loc is not None:
+        if loc in _cand_locs(layout_q):
+            return loc
+        warnings.append(f"{key}: 模型给的答题位置 {loc} 不在本题可用位置清单里，已忽略（按用户优先级）")
         return None
-    low = s.lower()
-    val = ANCHOR_ALIASES.get(s) or ANCHOR_ALIASES.get(low) or low
-    if val not in ANCHOR_TYPES:
-        warnings.append(f"{key}: 模型给的 anchor={raw!r} 不是合法答题位置，已忽略（按用户优先级）")
-        return None
-    if val != "number_before" and not (layout_q.get("anchors") or {}).get(val):
-        warnings.append(f"{key}: 模型选了 anchor={val}，但本题没有检测到该位置，已忽略（按用户优先级）")
-        return None
-    return val
+    if isinstance(raw, str) and raw.strip():
+        legacy = {
+            "answer_area": "answer_area", "答题区": "answer_area", "作答区": "answer_area",
+            "brackets": "brackets", "括号": "brackets",
+            "underline": "underline", "横线": "underline", "下划线": "underline",
+            "number_before": "after_number", "after_number": "after_number",
+            "题号前": "after_number", "题号后": "after_number",
+        }
+        k = legacy.get(raw.strip()) or legacy.get(raw.strip().lower())
+        if k:
+            kind_loc = _kind_loc(layout_q, k)
+            if kind_loc:
+                return kind_loc
+            warnings.append(f"{key}: 模型给的答题位置 {raw!r} 本题没有检测到，已忽略（按用户优先级）")
+            return None
+    warnings.append(f"{key}: 模型给的 anchor={raw!r} 不是合法的 [行,列] 坐标，已忽略（按用户优先级）")
+    return None
 
 
 class AnswerError(Exception):
@@ -86,10 +144,7 @@ class AnswerError(Exception):
 
 
 def normalize_letters(raw: object, field_name: str, key: str) -> list[str]:
-    """把 "A B C" / "ABC" / ["A","B"] / "a,b" 统一成 ['A','B','C']。
-
-    多选是正式支持的规格（未来会出现），所以这里不是"兼容垃圾数据"，是正经分支。
-    """
+    """把 "A B C" / "ABC" / ["A","B"] / "a,b" 统一成 ['A','B','C']。"""
     if isinstance(raw, (list, tuple)):
         parts = [str(x) for x in raw]
     elif isinstance(raw, str):
@@ -102,7 +157,6 @@ def normalize_letters(raw: object, field_name: str, key: str) -> list[str]:
         for ch in part:
             if not ch.strip():
                 continue
-            # 不做字符白名单：只要不是空白/控制符就接受（大小写区别保留，'a' 与 'A' 是两种字形）
             if not is_valid_option(ch):
                 raise AnswerError(f"{key}: {field_name} 里出现非法选项 {ch!r}（需要单个可见字符）")
             if ch in letters:

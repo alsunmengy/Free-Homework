@@ -323,7 +323,7 @@ def parse_glyph_summary(path: str | None = None) -> dict:
 
 # ------------------------------------------------------------------ 命令构造
 
-DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "number_before"]
+DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "after_number"]
 
 
 def run_cmd(pdf: str, out_root: str, seed: str = "", skip_llm: bool = False,

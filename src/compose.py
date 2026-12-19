@@ -58,7 +58,7 @@ class Sticker:
     easy_wrong: bool
     dx: int = 0          # 该字符的手动偏移量（左右：右 - 左，像素 @ 当前 DPI）
     dy: int = 0          # 该字符的手动偏移量（上下：下 - 上，像素 @ 当前 DPI）
-    anchor: str = "number_before"   # 实际用的答题位置类型
+    anchor: str = "after_number"   # 实际用的答题位置类型
 
     def as_dict(self) -> dict:
         return {
@@ -72,29 +72,57 @@ class Sticker:
         }
 
 
-DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "number_before"]
+DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "after_number"]
 ANCHOR_KIND_LABELS = {
     "answer_area": "答题区",
     "brackets": "括号",
     "underline": "横线",
-    "number_before": "题号前",
+    "after_number": "题号后",
 }
+_LEGACY_KIND_ALIASES = {"number_before": "after_number"}
 
 
-def choose_anchor(box: dict, priority: list[str] | None):
-    """按优先级挑本题的答题位置锚点：返回 (kind, rect) 或 ("number_before", None)。"""
-    anchors = box.get("anchors") or {}
-    order = priority or DEFAULT_ANCHOR_PRIORITY
-    for kind in order:
-        k = str(kind).strip()
+def normalize_anchors(box: dict) -> list[dict]:
+    """layout 里本题的答题位置列表 [{loc, kind, rect}]（兼容旧版 {kind: rect} 字典）。"""
+    a = box.get("anchors")
+    out = []
+    if isinstance(a, list):
+        for e in a:
+            if isinstance(e, dict) and isinstance(e.get("rect"), (list, tuple)) and len(e["rect"]) == 4:
+                out.append(e)
+    elif isinstance(a, dict):
+        for k, rect in a.items():
+            if isinstance(rect, (list, tuple)) and len(rect) == 4:
+                out.append({"kind": _LEGACY_KIND_ALIASES.get(k, k), "rect": list(rect), "loc": None})
+    return out
+
+
+def anchor_at(box: dict, loc) -> dict | None:
+    """模型的 [行,列] 坐标 → 本题对应的位置；不在候选里返回 None。"""
+    if not isinstance(loc, (list, tuple)) or len(loc) != 2:
+        return None
+    try:
+        r, c = int(loc[0]), int(loc[1])
+    except (TypeError, ValueError):
+        return None
+    for e in normalize_anchors(box):
+        l = e.get("loc")
+        if isinstance(l, (list, tuple)) and len(l) == 2 and int(l[0]) == r and int(l[1]) == c:
+            return e
+    return None
+
+
+def choose_anchor(box: dict, priority: list[str] | None) -> dict | None:
+    """按用户的兜底优先级挑本题第一个存在的答题位置。"""
+    entries = normalize_anchors(box)
+    for kind in (priority or DEFAULT_ANCHOR_PRIORITY):
+        k = _LEGACY_KIND_ALIASES.get(str(kind).strip(), str(kind).strip())
         if not k:
             continue
-        if k == "number_before":
-            break
-        a = anchors.get(k)
-        if a and len(a) == 4:
-            return k, a
-    return "number_before", None
+        for e in entries:
+            if e.get("kind") == k:
+                return e
+    return None
 
 
 def glyph_offset_for(glyph_offsets: dict | None, letter: str) -> tuple[int, int]:
@@ -234,72 +262,82 @@ def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_roo
             bottom_px = box["bbox"][3] * PT2PX - 0.05 * h_base
             left_clamp = LEFT_CLAMP_PT * PT2PX
 
-            # ---- 答题位置：模型每题自己选的 anchor 优先；没选/不可用再退回用户设的优先级 ----
-            anchor_kind, anchor = None, None
+            # ---- 答题位置：模型按 [行,列] 坐标选的位置优先；没选/坐标不匹配再退回用户兜底优先级 ----
             ra = rec.get("anchor")
-            if ra in ("answer_area", "brackets", "underline"):
-                a = (box.get("anchors") or {}).get(ra)
-                if a and len(a) == 4:
-                    anchor_kind, anchor = ra, a
-            if anchor is None:
-                anchor_kind, anchor = choose_anchor(box, anchor_priority)
-            if anchor is not None:
-                ax0, ay0, ax1, ay1 = [v * PT2PX for v in anchor]
+            anchor_entry = anchor_at(box, ra) if isinstance(ra, (list, tuple)) else None
+            if anchor_entry is None:
+                anchor_entry = choose_anchor(box, anchor_priority)
+            if anchor_entry is None:
+                anchor_entry = {"kind": "after_number", "rect": list(box["bbox"]), "loc": None}
+            anchor_kind = anchor_entry.get("kind") or "after_number"
+            ax0 = ay0 = ax1 = ay1 = 0.0
+            if anchor_kind == "after_number":
+                nb = box["bbox"]
+                cy = (nb[1] + nb[3]) / 2.0 * PT2PX
+                x_start = nb[2] * PT2PX + max(2.0, h_base * 0.06)
+                page_w_px = float((layout.get("page_size") or [595.0, 842.0])[0]) * PT2PX
+                avail_w = max(24.0, page_w_px - x_start - 4.0)
+                h_lim = h_base
+            else:
+                ax0, ay0, ax1, ay1 = [v * PT2PX for v in anchor_entry["rect"]]
                 avail_w = max(8.0, ax1 - ax0)
                 avail_h = max(8.0, ay1 - ay0)
                 h_lim = min(h_base, avail_h * 0.95)
 
-                prepared = []
-                for letter in letters:
-                    if pool.count(letter) == 0:
-                        raise ComposeError(f"{key}: 答案是 {letter}，但字形库 {glyph_root}/{letter} 是空的")
-                    glyph_path = pool.pick(letter, rng)
-                    scale = rng.uniform(0.8, 1.2)
-                    target_h = max(4, round(h_lim * scale))
-                    angle = float(rng.randint(-4, 6))
-                    glyph = _prep_glyph(glyph_path, target_h, angle)
-                    prepared.append([letter, glyph_path, scale, angle, glyph])
+            prepared = []
+            for letter in letters:
+                if pool.count(letter) == 0:
+                    raise ComposeError(f"{key}: 答案是 {letter}，但字形库 {glyph_root}/{letter} 是空的")
+                glyph_path = pool.pick(letter, rng)
+                scale = rng.uniform(0.8, 1.2)
+                target_h = max(4, round(h_lim * scale))
+                angle = float(rng.randint(-4, 6))
+                glyph = _prep_glyph(glyph_path, target_h, angle)
+                prepared.append([letter, glyph_path, scale, angle, glyph])
 
-                gap = INPUT_GAP_RATIO * h_lim
+            gap = INPUT_GAP_RATIO * h_lim
 
-                def _total_w(items):
-                    return sum(g.width for *_, g in items) + gap * (len(items) - 1)
+            def _total_w(items):
+                return sum(g.width for *_, g in items) + gap * (len(items) - 1)
 
+            tw = _total_w(prepared)
+            if tw > avail_w > 0:
+                f = avail_w / tw
+                shrunk = []
+                for letter, gp, scale, angle, g in prepared:
+                    th = max(4, int(round(g.height * f)))
+                    shrunk.append([letter, gp, scale, angle, _prep_glyph(gp, th, angle)])
+                prepared = shrunk
+                gap = gap * f
                 tw = _total_w(prepared)
-                if tw > avail_w > 0:
-                    f = avail_w / tw
-                    shrunk = []
-                    for letter, gp, scale, angle, g in prepared:
-                        th = max(4, int(round(g.height * f)))
-                        shrunk.append([letter, gp, scale, angle, _prep_glyph(gp, th, angle)])
-                    prepared = shrunk
-                    gap = gap * f
-                    tw = _total_w(prepared)
 
+            if anchor_kind == "after_number":
+                x = x_start
+            else:
                 x = (ax0 + ax1) / 2.0 - tw / 2.0
                 cy = (ay0 + ay1) / 2.0
-                for letter, glyph_path, scale, angle, glyph in prepared:
-                    nx = x
-                    y = round(cy - glyph.height / 2.0)
-                    off_x, off_y = glyph_offset_for(glyph_offsets, letter)
-                    base_x = max(0, round(nx) + off_x)
-                    y = max(0, y + off_y)
-                    sheet.paste(glyph, (base_x, y), glyph)
-                    st = Sticker(
-                        key=key, page=page, number=box["num"], letter=letter,
-                        image=glyph_path, angle=angle, scale=scale,
-                        x=base_x, y=y, w=glyph.width, h=glyph.height,
-                        easy_wrong=bool(rec.get("easy_wrong")),
-                        dx=off_x, dy=off_y, anchor=anchor_kind,
-                    )
-                    placed_here.append(st)
-                    all_stickers.append(st)
-                    log("  [贴] %s 第%s题 %s <- %s  %s题 angle=%.0f° scale=%.3f anchor=%s box=%d,%d %dx%d" % (
-                        key, box["num"], letter, os.path.basename(glyph_path),
-                        "易错" if st.easy_wrong else "正确", angle, scale, anchor_kind,
-                        base_x, y, glyph.width, glyph.height))
-                    x = nx + glyph.width + gap
-                continue
+            for letter, glyph_path, scale, angle, glyph in prepared:
+                nx = x
+                y = round(cy - glyph.height / 2.0)
+                off_x, off_y = glyph_offset_for(glyph_offsets, letter)
+                base_x = max(0, round(nx) + off_x)
+                y = max(0, y + off_y)
+                sheet.paste(glyph, (base_x, y), glyph)
+                st = Sticker(
+                    key=key, page=page, number=box["num"], letter=letter,
+                    image=glyph_path, angle=angle, scale=scale,
+                    x=base_x, y=y, w=glyph.width, h=glyph.height,
+                    easy_wrong=bool(rec.get("easy_wrong")),
+                    dx=off_x, dy=off_y, anchor=anchor_kind,
+                )
+                placed_here.append(st)
+                all_stickers.append(st)
+                log("  [贴] %s 第%s题 %s <- %s  %s题 angle=%.0f° scale=%.3f anchor=%s box=%d,%d %dx%d" % (
+                    key, box["num"], letter, os.path.basename(glyph_path),
+                    "易错" if st.easy_wrong else "正确", angle, scale, anchor_kind,
+                    base_x, y, glyph.width, glyph.height))
+                x = nx + glyph.width + gap
+            continue
 
             # 多选：从右往左贴，最后一个字母紧挨题号，视觉上从左到右才是 A B C
             for letter in reversed(letters):

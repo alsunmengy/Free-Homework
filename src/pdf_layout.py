@@ -140,19 +140,19 @@ def _tok_text(t: str) -> str:
     return "".join(t.split()).replace("\u3000", "")
 
 
-def _pick_bracket(tokens: list, qbbox) -> list[float] | None:
-    """在本块里找空的括号对（（ ）/( )/（   ）），返回括号之间的空白矩形（pt）。"""
+def _pick_bracket(tokens: list, qbbox):
+    """在本块里找空的括号对（（ ）/( )/（   ）），返回 (空白矩形(pt), 所属 token)。"""
     qh = max(1.0, qbbox[3] - qbbox[1])
     best = None
     toks = sorted(tokens, key=lambda w: (round(w[1], 1), w[0]))
 
-    def consider(cand, y0):
+    def consider(cand, y0, tok):
         nonlocal best
         if cand is None:
             return
         score = (0 if abs(y0 - qbbox[1]) <= qh * 1.2 else 1, abs(y0 - qbbox[1]), cand[0])
         if best is None or score < best[0]:
-            best = (score, cand)
+            best = (score, cand, tok)
 
     for i, (x0, y0, x1, y1, text) in enumerate(toks):
         compact = _tok_text(text)
@@ -167,7 +167,7 @@ def _pick_bracket(tokens: list, qbbox) -> list[float] | None:
             cx1 = x0 + (x1 - x0) * (m.end() / n)
             inset = max(1.5, th * 0.42)
             if cx1 - cx0 - 2 * inset > 1.0:
-                consider((cx0 + inset, y0, cx1 - inset, y1), y0)
+                consider((cx0 + inset, y0, cx1 - inset, y1), y0, (x0, y0, x1, y1, text))
                 continue
         # 开括号在 token 末尾（…正确的是（），闭括号在后面的 token 开头（ ））
         if compact.endswith(BRACKET_OPEN):
@@ -178,13 +178,13 @@ def _pick_bracket(tokens: list, qbbox) -> list[float] | None:
                 if nx0 < x1:
                     continue
                 if _tok_text(nt).startswith(BRACKET_CLOSE) and 0 <= nx0 - x1 <= 200:
-                    consider((x1 + 1.0, y0, nx0 - 1.0, ny1), y0)
+                    consider((x1 + 1.0, y0, nx0 - 1.0, ny1), y0, (x0, y0, x1, y1, text))
                 break
-    return list(best[1]) if best else None
+    return (list(best[1]), best[2]) if best else None
 
 
-def _pick_underline(tokens: list, lines: list, qbbox, block_bottom: float) -> list[float] | None:
-    """找横线：文本里的 ___ 优先；没有再看矢量横线。"""
+def _pick_underline(tokens: list, lines: list, qbbox, block_bottom: float):
+    """找横线：文本里的 ___ 优先；没有再看矢量横线。返回 (矩形(pt), 所属 token 或 None)。"""
     qh = max(1.0, qbbox[3] - qbbox[1])
     best = None
     for (x0, y0, x1, y1, text) in tokens:
@@ -198,9 +198,9 @@ def _pick_underline(tokens: list, lines: list, qbbox, block_bottom: float) -> li
             continue
         score = (0 if abs(y0 - qbbox[1]) <= qh * 1.3 else 1, y0)
         if best is None or score < best[0]:
-            best = (score, (ux0, y0, ux1, y1))
+            best = (score, (ux0, y0, ux1, y1), (x0, y0, x1, y1, text))
     if best is not None:
-        return list(best[1])
+        return list(best[1]), best[2]
     # 矢量横线：本块内、题号右侧、靠上的一条
     lim = min(block_bottom, qbbox[1] + qh * 8.0)
     for (lx0, ly, lx1, _ly1) in sorted(lines, key=lambda t: (t[1], t[0])):
@@ -209,13 +209,16 @@ def _pick_underline(tokens: list, lines: list, qbbox, block_bottom: float) -> li
         if lx1 <= qbbox[0] + 2:
             continue
         h = max(9.0, qh * 0.85)
-        return [max(lx0, qbbox[0] + 2), ly - h, lx1, ly]
+        return [max(lx0, qbbox[0] + 2), ly - h, lx1, ly], None
     return None
 
 
 def _pick_answer_area(tokens: list, rects: list, qbbox, block_bottom: float,
-                      page_w: float) -> list[float] | None:
-    """找答题区：优先「答题区」等文字标签旁的框；其次本块内一个空的方框。"""
+                      page_w: float):
+    """找答题区：优先「答题区」等文字标签旁的框；其次本块内一个空的方框。
+
+    返回 (矩形(pt), 标签 token 或 None)。
+    """
     qh = max(1.0, qbbox[3] - qbbox[1])
     labels = [t for t in tokens if LABEL_RE.search(t[4])]
 
@@ -223,6 +226,7 @@ def _pick_answer_area(tokens: list, rects: list, qbbox, block_bottom: float,
         return rect[0] - 2 <= cx <= rect[2] + 2 and rect[1] - 2 <= cy <= rect[3] + 2
 
     for (lx0, ly0, lx1, ly1, _txt) in labels:
+        ltok = (lx0, ly0, lx1, ly1, _txt)
         cx, cy = (lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0
         cand = None
         for r in rects:
@@ -237,9 +241,9 @@ def _pick_answer_area(tokens: list, rects: list, qbbox, block_bottom: float,
                 cand = r
                 break
         if cand is not None:
-            return [cand[0] + 3, cand[1] + 3, max(cand[0] + 4, cand[2] - 3), max(cand[1] + 4, cand[3] - 3)]
+            return [cand[0] + 3, cand[1] + 3, max(cand[0] + 4, cand[2] - 3), max(cand[1] + 4, cand[3] - 3)], ltok
         # 没有框：标签右边留白当作答区
-        return [lx1 + 4.0, ly0, min(page_w - 15.0, lx1 + 4.0 + max(80.0, qh * 12)), ly1]
+        return [lx1 + 4.0, ly0, min(page_w - 15.0, lx1 + 4.0 + max(80.0, qh * 12)), ly1], ltok
 
     # 没有标签：本块里找一个不含任何文字的矩形框（靠近题号行）
     for r in sorted(rects, key=lambda t: (t[1], t[0])):
@@ -258,51 +262,121 @@ def _pick_answer_area(tokens: list, rects: list, qbbox, block_bottom: float,
                 break
         if has_word:
             continue
-        return [r[0] + 3, r[1] + 3, max(r[0] + 4, r[2] - 3), max(r[1] + 4, r[3] - 3)]
+        return [r[0] + 3, r[1] + 3, max(r[0] + 4, r[2] - 3), max(r[1] + 4, r[3] - 3)], None
     return None
+
+
+def _page_grid(page_words: list[tuple]):
+    """把一页的词按「行/列」编号：行从上到下 1 起，列在同一行内从左到右 1 起。
+
+    返回 (rows, loc_map)：rows = [[(x0,y0,x1,y1,text), ...], ...]；
+    loc_map: token 元组 → [row, col]（1-based）。
+    """
+    toks = [(w[1], w[2], w[3], w[4], w[5]) for w in page_words]
+    toks.sort(key=lambda t: ((t[1] + t[3]) / 2.0, t[0]))
+    rows: list[list[tuple]] = []
+    for t in toks:
+        cy = (t[1] + t[3]) / 2.0
+        th = max(1.0, t[3] - t[1])
+        placed = False
+        if rows:
+            last = rows[-1]
+            ly = sum((w[1] + w[3]) / 2.0 for w in last) / len(last)
+            lh = sum(max(1.0, w[3] - w[1]) for w in last) / len(last)
+            if abs(cy - ly) <= max(3.0, 0.5 * max(th, lh)):
+                last.append(t)
+                placed = True
+        if not placed:
+            rows.append([t])
+    for r in rows:
+        r.sort(key=lambda w: w[0])
+    loc_map: dict[tuple, list[int]] = {}
+    for ri, row in enumerate(rows, start=1):
+        for ci, tok in enumerate(row, start=1):
+            loc_map[tok] = [ri, ci]
+    return rows, loc_map
+
+
+def _nearest_token(rect, tokens: list[tuple]):
+    cx, cy = (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0
+    best = None
+    for tok in tokens:
+        tx, ty = (tok[0] + tok[2]) / 2.0, (tok[1] + tok[3]) / 2.0
+        d = (tx - cx) ** 2 + (ty - cy) ** 2
+        if best is None or d < best[0]:
+            best = (d, tok)
+    return best[1] if best else None
+
+
+def _nearest_loc(rect, rows: list[list[tuple]]) -> list[int]:
+    """矩形（pt）→ 最近的词所在的 [行, 列]；找不到词返回 [1, 1]。"""
+    cx, cy = (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0
+    best = None
+    for ri, row in enumerate(rows, start=1):
+        for ci, tok in enumerate(row, start=1):
+            tx, ty = (tok[0] + tok[2]) / 2.0, (tok[1] + tok[3]) / 2.0
+            d = (tx - cx) ** 2 + (ty - cy) ** 2
+            if best is None or d < best[0]:
+                best = (d, [ri, ci])
+    return best[1] if best else [1, 1]
 
 
 def detect_anchors(words: list[tuple], drawings: dict[int, dict], questions: list[dict],
                    page_size: tuple[float, float]) -> None:
-    """给每道题补上可选的答题位置锚点（pt 坐标，原地修改 questions）。
+    """给每道题补上可选的答题位置锚点（pt 坐标 + 行列坐标，原地修改 questions）。
 
-    只做几何检测（文本层词框 + 矢量线/矩形），不做 OCR、不猜内容。
-    没有检测到的类型不写或写 None。
+    q["anchors"] = [{"loc":[行,列], "kind":"...", "rect":[x0,y0,x1,y1]}, ...]
+    行列坐标：整页文本层按 y 聚成行（从上到下 1..N），行内按 x 排序（从左到右 1..M）；
+    词所在 [行, 列] 就是该位置坐标，提示词里按坐标让模型挑位置。
+    after_number（题号后）永远是最后一项兜底；不提供「题号前」。
     """
     W, H = float(page_size[0]), float(page_size[1])
     by_page: dict[int, list[tuple]] = {}
     for w in words:
         by_page.setdefault(w[0], []).append(w)
 
-    # 每页按题号 y 排序，确定每道题的「块」到下一题之前为止
     pages: dict[int, list[dict]] = {}
     for q in questions:
         pages.setdefault(q["page"], []).append(q)
+
     for page, qs in pages.items():
         qs.sort(key=lambda q: (q["bbox"][1], q["bbox"][0]))
         page_words = by_page.get(page, [])
+        rows, loc_map = _page_grid(page_words)
         dr = drawings.get(page, {"lines": [], "rects": []})
         for i, q in enumerate(qs):
             bbox = q["bbox"]
             qh = max(1.0, bbox[3] - bbox[1])
             block_bottom = qs[i + 1]["bbox"][1] - 2.0 if i + 1 < len(qs) else H - 4.0
-            # 本块内的词：题号所在行起，到下一题之前；水平方向在题号左边（num_left）右侧
             x_min = q.get("num_left", bbox[0]) - 6.0
             tokens = [(w[1], w[2], w[3], w[4], w[5]) for w in page_words
                       if w[2] >= bbox[1] - qh * 0.9 and w[2] < block_bottom and w[3] >= x_min]
             lines = [ln for ln in dr.get("lines", []) if ln[1] >= bbox[1] - qh and ln[1] < block_bottom]
             rects = [r for r in dr.get("rects", [])
                      if r[3] >= bbox[1] - qh and r[1] < block_bottom and r[2] >= x_min]
-            anchors = {}
-            a1 = _pick_answer_area(tokens, rects, bbox, block_bottom, W)
-            if a1:
-                anchors["answer_area"] = [round(v, 2) for v in a1]
-            a2 = _pick_bracket(tokens, bbox)
-            if a2:
-                anchors["brackets"] = [round(v, 2) for v in a2]
-            a3 = _pick_underline(tokens, lines, bbox, block_bottom)
-            if a3:
-                anchors["underline"] = [round(v, 2) for v in a3]
+            anchors: list[dict] = []
+
+            def add(kind, rect, tok=None):
+                if rect is None:
+                    return
+                if tok is not None and tok in loc_map:
+                    loc = list(loc_map[tok])
+                else:
+                    loc = _nearest_loc(rect, rows)
+                anchors.append({"loc": loc, "kind": kind,
+                                "rect": [round(v, 2) for v in rect]})
+
+            picked = _pick_answer_area(tokens, rects, bbox, block_bottom, W)
+            if picked:
+                add("answer_area", picked[0], picked[1])
+            picked = _pick_bracket(tokens, bbox)
+            if picked:
+                add("brackets", picked[0], picked[1])
+            picked = _pick_underline(tokens, lines, bbox, block_bottom)
+            if picked:
+                add("underline", picked[0], picked[1])
+            # 题号后：兜底位置（规则禁止写题号前）；坐标 = 题号词的 [行,列]
+            add("after_number", list(bbox), _nearest_token(bbox, tokens))
             q["anchors"] = anchors
 
 
@@ -359,7 +433,7 @@ def build(pdf: str, out: str, max_x: float = 100.0, min_height: float = 12.0,
         detect_anchors(words, extract_drawings(pdf), questions, page_size)
     except Exception:
         for q in questions:
-            q.setdefault("anchors", {})
+            q.setdefault("anchors", [])
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     import json
     with open(out, "w", encoding="utf-8") as f:

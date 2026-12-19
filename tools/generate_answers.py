@@ -112,19 +112,29 @@ def main() -> int:
         per_page.setdefault(q["page"], []).append(q["num"])
 
     listing = "\n".join(f"p{page}: {', '.join(nums)}" for page, nums in sorted(per_page.items()))
+    kind_cn = {"answer_area": "答题区", "brackets": "括号", "underline": "横线", "after_number": "题号后"}
     anchor_lines = []
     for q in layout["questions"]:
-        a = q.get("anchors") or {}
-        avail = [k for k in ("answer_area", "brackets", "underline") if a.get(k)]
-        avail.append("number_before")
-        anchor_lines.append(f"- {q['key']} → {', '.join(avail)}")
+        items = q.get("anchors") or []
+        got = False
+        if isinstance(items, list):
+            for a in items:
+                if not isinstance(a, dict):
+                    continue
+                loc = a.get("loc")
+                k = a.get("kind")
+                if isinstance(loc, (list, tuple)) and len(loc) == 2 and k in kind_cn:
+                    anchor_lines.append(f"- {q['key']} → [{int(loc[0])},{int(loc[1])}] {kind_cn[k]}")
+                    got = True
+        if not got:
+            anchor_lines.append(f"- {q['key']} → 无可用位置（anchor 填「位置待确认」）")
     anchor_table = "\n".join(anchor_lines)
     text = pdf_text(args.pdf)
     user_content = (
         "题目清单（必须逐条作答，题号与页以这里为准；同一题号出现在不同页要分别作答）：\n"
         f"{listing}\n\n"
         f"共 {len(layout['questions'])} 道题。\n\n"
-        "每题可用答题位置（为每道题选一个 anchor，只能从这行列出的值里挑；顺序即推荐优先级）：\n"
+        "每题可用答题位置（anchor 直接回填这里的 [行,列] 坐标，只能从该题列出的坐标里原样选；都没列就填「位置待确认」）：\n"
         f"{anchor_table}\n\n"
         "试卷文本（pdftotext -layout 提取，空处用 ___ 或 ____ 表示）：\n"
         f"{text}"
