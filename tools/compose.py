@@ -41,6 +41,8 @@ def main() -> int:
     ap.add_argument("--glyphs", default="Answer")
     ap.add_argument("--dpi", type=int, default=400)
     ap.add_argument("--seed", type=int, default=None, help="随机种子；不填则随机并记录到 placement.json")
+    ap.add_argument("--glyph-offsets", default=None,
+                    help="字符偏移量 JSON（上/下/左/右，像素）；不填则读 %%APPDATA%%\\\\FreeHomework\\\\glyph_offsets.json")
     args = ap.parse_args()
 
     for name, hint in [(args.layout, "python3 tools/pdf_layout.py 试卷.pdf"),
@@ -60,6 +62,23 @@ def main() -> int:
 
     layout = json.load(open(layout_path, encoding="utf-8"))
     answer_data = answers_mod.load(answers_path)
+
+    # 字符偏移量（GUI 的「字符偏移…」菜单写入）：上/下/左/右，像素 @ 本次 DPI
+    offsets_path = args.glyph_offsets
+    if not offsets_path:
+        _base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        offsets_path = os.path.join(_base, "FreeHomework", "glyph_offsets.json")
+    glyph_offsets = {}
+    if os.path.isfile(offsets_path):
+        try:
+            with open(offsets_path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                glyph_offsets = raw
+            print(f"[偏移] {offsets_path} → {len(glyph_offsets)} 个字符有偏移设置")
+        except Exception as e:
+            print(f"[偏移] 读取失败，按全部 0 处理：{e}")
+
     seed = args.seed if args.seed is not None else random.randrange(1_000_000)
     print(f"[随机] seed = {seed}（写进 placement.json，可原样复现）")
     print(f"[输出] {out_dir}")
@@ -67,7 +86,8 @@ def main() -> int:
 
     try:
         placement = compose_mod.run(layout, answer_data, pages_path, out_dir,
-                                    glyph_path, args.dpi, seed)
+                                    glyph_path, args.dpi, seed,
+                                    glyph_offsets=glyph_offsets)
     except (compose_mod.ComposeError, glyphs_mod.GlyphError, answers_mod.AnswerError) as e:
         print(f"[失败] {e}", file=sys.stderr)
         return 3

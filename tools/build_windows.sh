@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
-# build_windows.sh —— 在 Linux 上交叉编译出 Windows 绿色包（FreeHomework-Windows-x64/）
+# build_windows.sh —— 在 Linux 上交叉打包 Windows 绿色包（FreeHomework-Windows-x64/）
 #
-# 用法：
-#   ./tools/build_windows.sh              # 全自动（缺什么自动下载）
-#   ./tools/build_windows.sh --no-cache   # 忽略下载缓存，重新拉
+# 形态：FreeHomework.exe（极小启动器，拉起内嵌 Python 跑 app/ui/main.py）
+#       + runtime/（Python 3.11 embeddable + numpy/pillow/pymupdf + PySide6-Essentials）
+#       + app/（业务脚本 src/ tools/ prompts/ Answer/ + 界面 ui/）
+#       + fonts/（霞鹜文楷）
 #
-# 产物：
-#   dist/FreeHomework-Windows-x64/        ← 整个目录拷给用户就行
-#     FreeHomework.exe                    原生 GUI（mingw 交叉编译，PE32+）
-#     runtime/                            内嵌 Python 3.11（用户机器不需要装 Python）
-#     app/                                源码 + 提示词 + 字形库
-#     fonts/                              霞鹜文楷（界面字体）
-#     README-Windows.txt                  给用户的说明
-#   dist/FreeHomework-Windows-x64.zip     同上的压缩包
-#
-# 依赖（构建机）：x86_64-w64-mingw32-g++ / windres、curl、unzip、python3（仅用于校验）
+# 用法：./tools/build_windows.sh   [--no-cache]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,8 +19,7 @@ PYVER="3.11.9"
 PY_EMBED="python-$PYVER-embed-amd64.zip"
 PY_MIRROR="${FH_PY_MIRROR:-https://mirrors.huaweicloud.com/python/$PYVER}"
 PIP_INDEX="${FH_PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}"
-# numpy 是拆字算法（src/glyphcut.py）的依赖；不带 scipy（用 numpy 实现等价算法，省 40MB）
-PY_PKGS=("pymupdf==1.25.5" "pillow==13.0.0" "numpy==1.26.4")
+PY_PKGS=("pymupdf==1.25.5" "pillow==13.0.0" "numpy==1.26.4" "PySide6-Essentials==6.8.1" "shiboken6==6.8.1")
 
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31m[失败] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -36,12 +27,20 @@ die() { printf '\033[31m[失败] %s\033[0m\n' "$*" >&2; exit 1; }
 # ---------------------------------------------------------------- 0. 工具链检查
 log "0/6 检查构建工具链"
 command -v x86_64-w64-mingw32-g++ >/dev/null || die "缺 x86_64-w64-mingw32-g++（apt install mingw-w64）"
-command -v x86_64-w64-mingw32-windres >/dev/null || die "缺 windres（apt install mingw-w64）"
+command -v x86_64-w64-mingw32-windres >/dev/null || die "缺 windres"
 command -v curl >/dev/null || die "缺 curl"
 command -v unzip >/dev/null || die "缺 unzip"
 echo "   mingw: $(x86_64-w64-mingw32-g++ --version | head -1)"
-
 mkdir -p "$CACHE" "$ROOT/dist"
+
+# 找一个带 pip 的 python（只用于下载 win_amd64 wheel）
+PYHOST=""
+for cand in "${FH_HOST_PYTHON:-}" "$HOME/.venvs/fh-build/bin/python" python3; do
+  [[ -n "$cand" ]] || continue
+  if "$cand" -m pip --version >/dev/null 2>&1; then PYHOST="$cand"; break; fi
+done
+[[ -n "$PYHOST" ]] || die "找不到带 pip 的 python（可用 FH_HOST_PYTHON 指定；见 /home/sever/.venvs/fh-build）"
+echo "   pip host: $PYHOST"
 
 # ---------------------------------------------------------------- 1. Python 运行时
 log "1/6 准备内嵌 Python 运行时（$PYVER amd64）"
@@ -60,15 +59,12 @@ echo "   $(ls "$DIST/runtime" | tr '\n' ' ')"
 # ---------------------------------------------------------------- 2. Windows 依赖
 log "2/6 下载 Windows 版依赖 wheel（win_amd64 / cp311）"
 WHEELDIR="$CACHE/wheels-cp311"
-if [[ ! -d "$WHEELDIR" || "${FH_REFRESH:-0}" == "1" ]]; then
-  PYHOST="${FH_HOST_PYTHON:-python3}"
-  if ! "$PYHOST" -m pip --version >/dev/null 2>&1; then
-    for cand in /home/*/.hermes/tools/python-3.*/bin/python3; do
-      [[ -x "$cand" ]] && { PYHOST="$cand"; break; }
-    done
-  fi
-  "$PYHOST" -m pip --version >/dev/null 2>&1 || die "构建机 python 没有 pip，无法下载 wheel（可用 FH_HOST_PYTHON 指定）"
-  rm -rf "$WHEELDIR"
+NEED_DL=0
+for w in pymupdf pillow numpy PySide6 shiboken6; do
+  compgen -G "$WHEELDIR/${w}*win_amd64.whl" >/dev/null || NEED_DL=1
+done
+if [[ "${FH_REFRESH:-0}" == "1" || $NEED_DL == 1 ]]; then
+  mkdir -p "$WHEELDIR"
   "$PYHOST" -m pip download -q --only-binary=:all: --platform win_amd64 \
       --python-version 3.11 --implementation cp --abi cp311 \
       -d "$WHEELDIR" -i "$PIP_INDEX" "${PY_PKGS[@]}" \
@@ -90,21 +86,45 @@ Lib\site-packages
 import site
 PTH
 
+# PySide6-Essentials 解压后有 190MB，只保留 QtCore/QtGui/QtWidgets 及少数插件
+PS="$SITE/PySide6"
+if [[ -d "$PS" ]]; then
+  rm -rf "$PS/qml" "$PS/translations" "$PS/include" "$PS/typesystems" "$PS/metatypes" \
+         "$PS/scripts" "$PS/glue" "$PS/doc" "$PS/support" 2>/dev/null || true
+  find "$PS" -maxdepth 1 -type f \( -name '*.pyi' -o -name '*.exe' -o -name '*.lib' \) -delete
+  for f in "$PS"/Qt*.dll "$PS"/Qt*.pyd; do
+    [[ -e "$f" ]] || continue
+    case "$(basename "$f")" in
+      Qt6Core.dll|Qt6Gui.dll|Qt6Widgets.dll|QtCore.pyd|QtGui.pyd|QtWidgets.pyd) ;;
+      *) rm -f "$f" ;;
+    esac
+  done
+  for d in "$PS/plugins"/*; do
+    [[ -d "$d" ]] || continue
+    case "$(basename "$d")" in
+      platforms|styles|imageformats|iconengines) ;;
+      *) rm -rf "$d" ;;
+    esac
+  done
+  rm -f "$PS/plugins/platforms/qdirect2d.dll" 2>/dev/null || true
+  rm -f "$PS/plugins/imageformats"/q{pdf,svg,tiff,webp,icns,tga,wbmp,gif}.dll 2>/dev/null || true
+  rm -f "$PS/plugins/iconengines"/*.dll 2>/dev/null || true
+  du -sh "$PS" | awk '{print "   PySide6 精简后: "$1}'
+fi
+
 # ---------------------------------------------------------------- 3. 应用代码
-log "3/6 收集应用代码（src / tools / prompts / 字形库）"
-mkdir -p "$DIST/app"
+log "3/6 收集应用代码（src / tools / prompts / 字形库 / ui）"
+mkdir -p "$DIST/app/ui"
 cp -r src tools prompts "$DIST/app/"
 cp -r Answer "$DIST/app/"
 cp -f config.example.json README.md LICENSE "$DIST/app/"
-# 不打包任何本机私有配置/产物
-rm -rf "$DIST/app/tools/__pycache__" "$DIST/app/src/__pycache__"
+cp -f windows/pyside/*.py "$DIST/app/ui/"
+cp -f windows/app.ico "$DIST/app/ui/app.ico"
+rm -rf "$DIST/app/tools/__pycache__" "$DIST/app/src/__pycache__" "$DIST/app/ui/__pycache__"
 find "$DIST/app" -name '*.pyc' -delete
 for f in config.local.json config.json .env answer.json layout.json; do
   rm -f "$DIST/app/$f"
 done
-
-# 多分辨率取证脚本放到包根，双击就能生成 dpi-shots/
-cp -f tools/make_dpi_shots.bat "$DIST/生成多分辨率截图.bat"
 
 # ---------------------------------------------------------------- 4. 字体
 log "4/6 打包界面字体（霞鹜文楷）"
@@ -119,20 +139,18 @@ for f in LXGWWenKai-Regular.ttf LXGWWenKaiMono-Regular.ttf; do
     echo "   $f  $(du -h "$src_p" | cut -f1)"
   else
     echo "   [警告] 本机没有 $f，界面会退回系统字体（雅黑/Consolas）。"
-    echo "   下载：https://github.com/lxgw/LxgwWenKai/releases"
   fi
 done
 
-# ---------------------------------------------------------------- 5. 编译 exe
-log "5/6 交叉编译 FreeHomework.exe"
-OBJ="$CACHE/res.o"
+# ---------------------------------------------------------------- 5. 编译启动器 exe
+log "5/6 交叉编译 FreeHomework.exe（启动器）"
+OBJ="$CACHE/launcher_res.o"
 x86_64-w64-mingw32-windres windows/FreeHomework.rc -O coff -o "$OBJ"
 x86_64-w64-mingw32-g++ -std=c++17 -O2 -municode -mwindows \
-  -DUNICODE -D_UNICODE -Wno-cast-function-type \
-  windows/FreeHomework.cpp "$OBJ" -o "$DIST/FreeHomework.exe" \
-  -lgdiplus -lole32 -luuid -lshell32 -lcomdlg32 -lcrypt32 -lcomctl32 \
+  -DUNICODE -D_UNICODE \
+  windows/launcher.cpp "$OBJ" -o "$DIST/FreeHomework.exe" \
   -static-libgcc -static-libstdc++ \
-  -Wl,--no-insert-timestamp    # 去掉 PE 时间戳：同源码同输入 → 逐字节相同的 exe（可复现）
+  -Wl,--no-insert-timestamp
 file "$DIST/FreeHomework.exe"
 ls -lh "$DIST/FreeHomework.exe"
 
@@ -152,9 +170,18 @@ Free Homework · Windows 版
    Key 保存时会用 Windows DPAPI 加密，存在
    %APPDATA%\FreeHomework\key.bin，只有当前 Windows 账户能解开；
    它不会写进 exe、不会写进仓库、不会出现在任何产物里。
-3. 点「开始处理」。进度条和日志会实时更新。
+3. 点「开始处理」。进度条和日志会实时更新；等待时状态旁有加载动画。
 4. 跑完点「打开产物目录」：每次都会新建一个「日期_时分」文件夹，
    里面是 page-N.png（400DPI 成品页）、homework-filled.pdf、preview/。
+
+界面说明
+--------
+· 界面切换、弹菜单都带回弹动画；系统开启「减少动态」时自动关掉动画与彩纸。
+· 图片转换成功、脚本跑完后会放一把彩纸礼花（1600ms / 70° / 700px/s / 260px）。
+· 右上角「字符偏移…」：弹出式菜单，给每个字符单独设 上/下/左/右 偏移量
+  （输入框 + 滑块，右侧实时预览）。改动自动保存到
+  %APPDATA%\FreeHomework\glyph_offsets.json，下次贴图时生效。
+· 右上角胶囊「界面 100%」点一下切换界面缩放（100→125→150→175→200%）。
 
 换成自己的手写体
 ----------------
@@ -166,15 +193,10 @@ Free Homework · Windows 版
      文件名看不出是哪个字的（如 微信图片_20251206.png）会被列进「已跳过」清单，
      这时两种办法：① 把文件名改成那个字；② 在界面「字符」框里填上那一个字。
      程序绝不猜它是什么字。
-3. 点「拆分并应用」。程序会：
-   - 按 alpha>16 找连通域 → 按几何邻近归组 → 直接从原图裁 PNG，不二值化、不腐蚀；
-   - 粘连块先按投影谷值切，切不开整块剔除并写明原因；
-   - 结构校验只判断"这块切得好不好"（横杠数/宽高离群/未分开），
-     不对任何字符做"这是什么字"的识别，也没有字符白名单——汉字、数字、希腊字母一样对待。
-4. 拆出来的字形会显示在「拆出的字形」里（滚轮翻页），
-   「剔除清单」会列出没通过的块：源图坐标 + 原因。
-   只有"一个都没切出来"或"复核不通过"才算失败；只切出 1~2 个也能用，
-   界面会用黄字提示样本偏少。
+3. 点「拆分并应用」。程序会按 alpha 找连通域 → 归组 → 裁 PNG（不二值化、不腐蚀），
+   结构校验只判断"这块切得好不好"，不对字符做识别，没有字符白名单。
+4. 拆出来的字形会显示在「拆出的字形」里，「剔除清单」会列出没通过的块（源图坐标 + 原因）。
+   只有"一个都没切出来"或"复核不通过"才算失败；只切出 1~2 个也能用，界面会用黄字提示样本偏少。
 5. 不满意点「恢复内置默认」即可回到自带字形。
 
 ★ 素材要求：字与字之间要留白。整行字贴在一起会被判成一个大块随后剔除，
@@ -182,9 +204,9 @@ Free Homework · Windows 版
 
 目录说明
 --------
-FreeHomework.exe   界面程序（原生 Win32 自绘，无控制台窗口）
-runtime\           内嵌 Python 3.11 + Pillow + PyMuPDF + numpy
-app\               业务脚本、提示词、内置手写字形库
+FreeHomework.exe   启动器（拉起内嵌 Python 界面）
+runtime\           内嵌 Python 3.11 + PySide6(Qt) + Pillow + PyMuPDF + numpy
+app\               业务脚本 src/ tools/、提示词、内置手写字形库、界面 ui\
 fonts\             界面字体（霞鹜文楷，OFL 许可）
 out\               默认输出目录（可以在界面里改）
 
@@ -192,12 +214,6 @@ out\               默认输出目录（可以在界面里改）
 ------------------------
 勾选「跳过模型」，程序会直接用 PDF 同目录下的 answer.json，
 适合已经跑过一次、只想重贴图的情况（0 次模型调用）。
-
-多分辨率 / 多缩放看界面
-------------------------
-双击「生成多分辨率截图.bat」会在 dpi-shots\ 里生成 18 张
-（1920x1080 / 2560x1440 / 3840x2160 × 100%~250%）界面渲染图，
-每张旁边有同名 .txt 记录实际出图尺寸与 DPI。
 
 只可自怡悦，不堪持赠君。
 本项目开源，不卖货：https://github.com/alsunmengy/Free-Homework

@@ -56,6 +56,8 @@ class Sticker:
     w: int
     h: int
     easy_wrong: bool
+    dx: int = 0          # 该字符的手动偏移量（左右：右 - 左，像素 @ 当前 DPI）
+    dy: int = 0          # 该字符的手动偏移量（上下：下 - 上，像素 @ 当前 DPI）
 
     def as_dict(self) -> dict:
         return {
@@ -64,7 +66,29 @@ class Sticker:
             "angle": round(self.angle, 3), "scale": round(self.scale, 4),
             "x": self.x, "y": self.y, "w": self.w, "h": self.h,
             "easy_wrong": self.easy_wrong,
+            "dx": self.dx, "dy": self.dy,
         }
+
+
+def glyph_offset_for(glyph_offsets: dict | None, letter: str) -> tuple[int, int]:
+    """按字符取偏移量：(dx, dy)。
+
+    偏移量存四个方向的像素值（上/下/左/右），坐标轴上
+        dx = 右 - 左
+        dy = 下 - 上
+    没有配置就是 (0, 0)，原有贴图位置完全不变。
+    """
+    if not glyph_offsets:
+        return 0, 0
+    o = glyph_offsets.get(letter) or {}
+    if not isinstance(o, dict):
+        return 0, 0
+    try:
+        dx = int(round(float(o.get("right", 0) or 0))) - int(round(float(o.get("left", 0) or 0)))
+        dy = int(round(float(o.get("down", 0) or 0))) - int(round(float(o.get("up", 0) or 0)))
+    except (TypeError, ValueError):
+        return 0, 0
+    return dx, dy
 
 
 def _line_pitch_pt(boxes: list[dict]) -> float:
@@ -100,7 +124,8 @@ def _prep_glyph(path: str, target_h: int, angle: float) -> Image.Image:
 
 
 def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_root: str,
-        dpi: int, seed: int | None = None, log=print) -> dict:
+        dpi: int, seed: int | None = None, log=print,
+        glyph_offsets: dict | None = None) -> dict:
     rng = random.Random(seed)
 
     questions = {q["key"]: q for q in layout["questions"]}
@@ -211,6 +236,12 @@ def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_roo
                             y = ty
                             break
 
+                # 该字符的手动偏移量（上/下/左/右 → dx, dy），默认 0 时位置完全不变
+                off_x, off_y = glyph_offset_for(glyph_offsets, letter)
+                if off_x or off_y:
+                    base_x = max(0, base_x + off_x)
+                    y = max(0, y + off_y)
+
                 sheet.paste(glyph, (base_x, y), glyph)   # 步骤 6：贴到题号左侧
 
                 st = Sticker(
@@ -218,6 +249,7 @@ def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_roo
                     image=glyph_path, angle=angle, scale=scale,
                     x=base_x, y=y, w=glyph.width, h=glyph.height,
                     easy_wrong=bool(rec.get("easy_wrong")),
+                    dx=off_x, dy=off_y,
                 )
                 placed_here.append(st)
                 all_stickers.append(st)

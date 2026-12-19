@@ -424,6 +424,12 @@ cp /你的/卷子.pdf .                         # 文本层 PDF，名字随意
 
 把整套流程做成 Windows 程序：**双击 `FreeHomework.exe` 就能用，用户机器上不需要装 Python、不需要编译器、不需要命令行。**
 
+> **v1.1.0 起界面层改用 PySide6（Qt）重做**：`FreeHomework.exe` 变成极小的启动器，
+> 拉起 `runtime\pythonw.exe app\ui\main.py`；原 01–04 卡片、G1–G3 字形页的文案与布局保持不变，
+> 新增回弹动画、小米式加载、弹出式「字符偏移」菜单与彩纸礼花（见第 16 节）。
+> 下面 13.1–13.3 的 C++ 自绘说明是 v1.0.x 的历史记录，`windows/FreeHomework.cpp` 仅留作参考；
+> 构建命令与绿色包目录结构仍然适用（`windows/pyside/` → `app/ui/`）。
+
 ![Windows 界面](docs/windows/ui-windows.png)
 
 ### 13.1 形态选择：原生 GUI + 绿色包（不是单文件 exe）
@@ -918,3 +924,77 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 
 布局回归：100% / 150% / 最小窗口 774×740 / 字形页 四场景
 越界 0、截断 0、文字压住 0、标签↔框内文字左边界不齐 0。A~D 逐页 md5 与基线逐字节一致。
+
+## 16. v1.1.0：界面改用 PySide6（回弹动画 / 小米加载 / 字符偏移菜单 / 彩纸礼花）
+
+界面层整体重写为 PySide6（Qt6）：`windows/pyside/{main.py,effects.py,backend.py}` → 打包进 `app/ui/`。
+业务代码（`src/`、`tools/`）一行没改，界面通过 `tools/gui_run.py` / `tools/glyphs_gui.py` 走原有流程。
+
+### 16.1 形态
+
+| 文件 | 说明 |
+|---|---|
+| `FreeHomework.exe` | 674 KB 启动器（mingw 交叉编译），`CreateProcessW(runtime\pythonw.exe app\ui\main.py …)`，参数原样转发 |
+| `runtime/` | Python 3.11 embeddable + PyMuPDF + Pillow + numpy + **PySide6-Essentials 6.8.1**（只剩 QtCore/QtGui/QtWidgets，47 MB） |
+| `app/ui/` | 界面代码（main / effects / backend） |
+| 整包 | 268 MB（zip 109 MB）——比 v1.0.6 的 196 MB 多出约 72 MB（Qt 运行时） |
+
+构建：仍是 `./tools/build_windows.sh`（第 2 步多下 `PySide6-Essentials==6.8.1` + `shiboken6==6.8.1` 并裁剪，
+第 5 步改成编译 `windows/launcher.cpp`）。构建机的 pip 可用 `~/.venvs/fh-build`（`FH_HOST_PYTHON` 可指定）。
+
+### 16.2 界面与文案
+
+- 主界面 `01 输入` / `02 进度与日志` / `03 API 设置` / `04 运行`、字形页 `G1 素材与字母` / `G2 拆出的字形` /
+  `G3 剔除清单` 的文案、顺序、布局与原 C++ 版一致；右上角多了一个「字符偏移…」按钮，版本号 v1.1.0。
+- 视觉：同一套色值（`#0b0b0c` 底、卡片渐变、1px `rgba(250,250,250,.09)` 描边、16px 圆角）、霞鹜文楷字体；
+  API KEY 的「显示」按钮叠在输入框右端内侧。
+- 「界面 100%」胶囊仍可点击循环 100→125→150→175→200%，改完重建界面并保留字段/日志/进度。
+- 内容默认不显示：`AppWindow` 构造/初始化失败时不 `show()`，只弹一条错误提示（脚本出错或没执行时界面内容不可见）。
+
+![v1.1.0 主界面](docs/windows/ui-v1.1.0-main.png)
+
+![v1.1.0 字形页](docs/windows/ui-v1.1.0-glyphs.png)
+
+![v1.1.0 字符偏移菜单](docs/windows/ui-v1.1.0-offsets.png)
+
+### 16.3 动效（`windows/pyside/effects.py`）
+
+| 项 | 实现 |
+|---|---|
+| 界面打开/关闭（主↔字形页、弹出菜单） | 阻尼弹簧解析解采样（`spring_value`，stiffness 200 / damping 16），`FxPage` 用子控件快照做「缩放 0.94→1 + 上移 14px + 淡入」；退出反向。对话框按窗口几何从 92% 弹簧放大到 100% |
+| 等待加载 | `MiLoader`：22px 圆球（细边 + 内发光）+ 一个 2.6px 的点沿 1.05s 一圈绕行，运行时出现在进度卡片「等待开始/步骤文字」旁 |
+| 减少动态 | `reduced_motion()` 读 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`（可用 `FH_REDUCE_MOTION=1` 覆盖）；开启时跳过页面动画、弹窗动画，**彩纸什么都不画**（不建层、不播动画） |
+
+### 16.4 弹出式「字符偏移」菜单
+
+- 字符列表（读盘扫描 `Answer/` + `%APPDATA%\FreeHomework\glyphs`，用户覆盖内置）→ 右侧实时预览
+  （白纸 + 稿线 + 虚线格 + 当前字符字形 PNG，按偏移实时移动）。
+- 每个字符四个方向：`上（前）` / `下（后）` / `左` / `右`，每项都是 **QSpinBox 输入框 + QSlider 滑块**（0..80 px）。
+- 落盘：`%APPDATA%\FreeHomework\glyph_offsets.json`，形如 `{"A":{"up":0,"down":0,"left":0,"right":20}}`。
+- 生效：`tools/compose.py --glyph-offsets <json>`（`gui_run.py` 自动传入；不传则在文件存在时默认读同一路径）。
+  `src/compose.py::glyph_offset_for` 把四方向换成 `dx = right - left`、`dy = down - up`，贴图坐标直接加，
+  并写进 `placement.json` 每条贴纸的 `dx`/`dy`（默认 0，位置与旧版逐字节一致）。
+  实测：`A{right:20,up:10}` → 30 个 A 贴纸 x+20 y-10，`B{left:8,down:5}` → x-8 y+5，其余不动，0 条偏差。
+
+### 16.5 彩纸礼花爆开（Confetti burst）
+
+- 触发：主流程 `@@DONE`（图片转换成功、脚本执行完毕）且 `code==0` 后，从进度条上方喷出。
+- 参数：`duration=1600ms`、`spread=70°`、`power=700px/s`、`fall=260px`、`count=36`，上限 300 片。
+- 结构：**每片彩纸是一个独立对象** `ConfettiPiece`，各自有一个 `QVariantAnimation`（1600ms 线性 0..1），
+  21 个关键帧由物理公式算好：`x(t)=vx·t`、`y(t)=vy·t+½g·t²`，`g=2(fall−vy·T)/T²` 使飞完正好落点下方 260px；
+  `speed∈[0.6,1]×power`，方向在正上方 ±35°；转角 ±(360..1080)°；前 70% 不透明、后 30% 线性淡出。
+- 飞完一整层 `hide()` 并清空；`prefers-reduced-motion` / Windows 关闭动画时什么都不画。
+- 可读性：`--dump-confetti <文件>` 导出 36×21 条 `KF|片号|offset|dx|dy|rot|alpha`（+ `PIECE|…` 初速参数），
+  用来逐片核对关键帧（等价于网页参考实现的「每片动画都能被读到」）。
+
+### 16.6 验证（本机 offscreen + wine 冒烟；Windows 真机未连上）
+
+| 项 | 结果 |
+|---|---|
+| 本机 offscreen 截图 | `--screenshot` 主界面 1180×800、`--page glyphs`、`--open-offsets-menu` 三张均正常出图；文本截断扫描 0 命中 |
+| 弹簧 / 减少动态 | `spring_value(t)` 过冲到 1.0x 再回落；`FH_REDUCE_MOTION=1` 时 `burst()` 返回 False、0 片、层不可见 |
+| 彩纸生命周期 | 36 片，250ms 时全部已位移，1.8s 后 overlay 不可见、`live=0`；dump 793 行（756 条 KF） |
+| 偏移菜单 | 48 字符按钮、改 spin/slider 实时更新 delta 与预览、160ms 后写盘、重开读取 |
+| 主流程集成（本机） | 用 `sample.pdf` + `answer.json` 跑完 5 步：进度 100、状态「完成，产物已生成」、日志 158 行、触发 1 次彩纸 |
+| 打包后 Windows 运行时（wine 9.0 冒烟） | PySide6 import + Qt 事件循环 OK；主界面/字形页/偏移菜单三张截图 1180×800 出图；包内 `gui_run.py --skip-llm` 跑完并 `@@DONE` |
+| **Windows 真机（192.168.6.145）** | **未验证**：`No route to host`（机器离线，两次探测均不可达）。双击交互、DPI、DPAPI key 的真实 Windows 行为待真机补验 |

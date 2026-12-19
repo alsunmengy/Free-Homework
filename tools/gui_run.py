@@ -219,6 +219,11 @@ def main() -> int:
            "--dpi", str(dpi)]
     if args.seed is not None:
         cmd += ["--seed", str(args.seed)]
+    # 字符偏移量（界面的「字符偏移…」菜单保存的文件）；不存在就用全部 0
+    offsets_path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                                "FreeHomework", "glyph_offsets.json")
+    if os.path.isfile(offsets_path):
+        cmd += ["--glyph-offsets", offsets_path]
     rc = run_child(cmd)
     if rc != 0:
         print("@@ERROR|贴图失败，详见上方日志", flush=True)
