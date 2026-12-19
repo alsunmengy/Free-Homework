@@ -112,7 +112,7 @@ def main() -> int:
         per_page.setdefault(q["page"], []).append(q["num"])
 
     listing = "\n".join(f"p{page}: {', '.join(nums)}" for page, nums in sorted(per_page.items()))
-    kind_cn = {"answer_area": "答题区", "brackets": "括号", "underline": "横线", "after_number": "题号后"}
+    kind_cn = {"answer_area": "答题区", "brackets": "括号", "underline": "横线", "number_before": "题号前"}
     anchor_lines = []
     for q in layout["questions"]:
         items = q.get("anchors") or []

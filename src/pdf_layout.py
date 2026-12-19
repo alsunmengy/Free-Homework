@@ -328,7 +328,7 @@ def detect_anchors(words: list[tuple], drawings: dict[int, dict], questions: lis
     q["anchors"] = [{"loc":[行,列], "kind":"...", "rect":[x0,y0,x1,y1]}, ...]
     行列坐标：整页文本层按 y 聚成行（从上到下 1..N），行内按 x 排序（从左到右 1..M）；
     词所在 [行, 列] 就是该位置坐标，提示词里按坐标让模型挑位置。
-    after_number（题号后）永远是最后一项兜底；不提供「题号前」。
+    number_before（题号前）永远是最后一项兜底。
     """
     W, H = float(page_size[0]), float(page_size[1])
     by_page: dict[int, list[tuple]] = {}
@@ -375,8 +375,8 @@ def detect_anchors(words: list[tuple], drawings: dict[int, dict], questions: lis
             picked = _pick_underline(tokens, lines, bbox, block_bottom)
             if picked:
                 add("underline", picked[0], picked[1])
-            # 题号后：兜底位置（规则禁止写题号前）；坐标 = 题号词的 [行,列]
-            add("after_number", list(bbox), _nearest_token(bbox, tokens))
+            # 题号前：兜底位置（题号左侧的留白）；坐标 = 题号词的 [行,列]
+            add("number_before", list(bbox), _nearest_token(bbox, tokens))
             q["anchors"] = anchors
 
 

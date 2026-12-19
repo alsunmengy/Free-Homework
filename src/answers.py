@@ -48,7 +48,7 @@ def is_valid_option(ch: str) -> bool:
 EASY_WRONG_THRESHOLD = 0.75
 
 # 答题位置：模型逐题自选，用【行,列】坐标表示（提示词里约定，坐标来自该题「可用答题位置」清单）
-ANCHOR_KINDS = ("answer_area", "brackets", "underline", "after_number")
+ANCHOR_KINDS = ("answer_area", "brackets", "underline", "number_before")
 ANCHOR_PENDING = "位置待确认"
 _PENDING_WORDS = {"位置待确认", "待确认", "位置不明确", "不明确", "pending", "unknown", "n/a", "null"}
 _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -125,8 +125,8 @@ def normalize_anchor(raw, layout_q: dict, key: str, warnings: list[str]):
             "answer_area": "answer_area", "答题区": "answer_area", "作答区": "answer_area",
             "brackets": "brackets", "括号": "brackets",
             "underline": "underline", "横线": "underline", "下划线": "underline",
-            "number_before": "after_number", "after_number": "after_number",
-            "题号前": "after_number", "题号后": "after_number",
+            "number_before": "number_before", "after_number": "number_before",
+            "题号前": "number_before", "题号后": "number_before",
         }
         k = legacy.get(raw.strip()) or legacy.get(raw.strip().lower())
         if k:

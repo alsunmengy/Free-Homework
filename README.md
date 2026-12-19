@@ -424,7 +424,7 @@ cp /你的/卷子.pdf .                         # 文本层 PDF，名字随意
 
 把整套流程做成 Windows 程序：**双击 `FreeHomework.exe` 就能用，用户机器上不需要装 Python、不需要编译器、不需要命令行。**
 
-> **v1.3.0 起界面层改用 PySide6（Qt）重做**：`FreeHomework.exe` 变成极小的启动器，
+> **v1.3.1 起界面层改用 PySide6（Qt）重做**：`FreeHomework.exe` 变成极小的启动器，
 > 拉起 `runtime\pythonw.exe app\ui\main.py`；原 01–04 卡片、G1–G3 字形页的文案与布局保持不变，
 > 新增回弹动画、小米式加载、弹出式「字符偏移」菜单与彩纸礼花（见第 16 节）。
 > 下面 13.1–13.3 的 C++ 自绘说明是 v1.0.x 的历史记录，`windows/FreeHomework.cpp` 仅留作参考；
@@ -925,7 +925,7 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 布局回归：100% / 150% / 最小窗口 774×740 / 字形页 四场景
 越界 0、截断 0、文字压住 0、标签↔框内文字左边界不齐 0。A~D 逐页 md5 与基线逐字节一致。
 
-## 16. v1.3.0：界面改用 PySide6（回弹动画 / 小米加载 / 字符偏移菜单 / 彩纸礼花）
+## 16. v1.3.1：界面改用 PySide6（回弹动画 / 小米加载 / 字符偏移菜单 / 彩纸礼花）
 
 界面层整体重写为 PySide6（Qt6）：`windows/pyside/{main.py,effects.py,backend.py}` → 打包进 `app/ui/`。
 业务代码（`src/`、`tools/`）一行没改，界面通过 `tools/gui_run.py` / `tools/glyphs_gui.py` 走原有流程。
@@ -945,19 +945,19 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 ### 16.2 界面与文案
 
 - 主界面 `01 输入` / `02 进度与日志` / `03 API 设置` / `04 运行`、字形页 `G1 素材与字母` / `G2 拆出的字形` /
-  `G3 剔除清单` 的文案、顺序、布局与原 C++ 版一致；右上角多了「答题位置…」和「字符偏移…」两个按钮（答题位置弹窗调兜底优先级，每题位置由模型在提示词里逐题给 anchor 自己决定），版本号 v1.3.0。
+  `G3 剔除清单` 的文案、顺序、布局与原 C++ 版一致；右上角多了「答题位置…」和「字符偏移…」两个按钮（答题位置弹窗调兜底优先级，每题位置由模型在提示词里逐题给 anchor 自己决定），版本号 v1.3.1。
 - 视觉：同一套色值（`#0b0b0c` 底、卡片渐变、1px `rgba(250,250,250,.09)` 描边、16px 圆角）、霞鹜文楷字体；
   API KEY 的「显示」按钮叠在输入框右端内侧。
 - 「界面 100%」胶囊仍可点击循环 100→125→150→175→200%，改完重建界面并保留字段/日志/进度。
 - 内容默认不显示：`AppWindow` 构造/初始化失败时不 `show()`，只弹一条错误提示（脚本出错或没执行时界面内容不可见）。
 
-![v1.3.0 主界面](docs/windows/ui-v1.3.0-main.png)
+![v1.3.1 主界面](docs/windows/ui-v1.3.1-main.png)
 
-![v1.3.0 字形页](docs/windows/ui-v1.3.0-glyphs.png)
+![v1.3.1 字形页](docs/windows/ui-v1.3.1-glyphs.png)
 
-![v1.3.0 字符偏移菜单](docs/windows/ui-v1.3.0-offsets.png)
+![v1.3.1 字符偏移菜单](docs/windows/ui-v1.3.1-offsets.png)
 
-![v1.3.0 答题位置顺序](docs/windows/ui-v1.3.0-anchor.png)
+![v1.3.1 答题位置顺序](docs/windows/ui-v1.3.1-anchor.png)
 
 ### 16.3 动效（`windows/pyside/effects.py`）
 
@@ -987,25 +987,24 @@ v1.0.4 起功能就认 `E.png` 了，但界面和日志里还留着 7 处 **"文
 
 - `prompts/answer_prompt.md` 里约定：模型为每道题在返回记录的 `anchor` 字段填一个**【行,列】坐标**（如 `[4, 2]`），
   坐标只能从 user message 发来的「每题可用答题位置」清单里原样选；判断不了时填 `"位置待确认"`。
-  v1.3.0 起并入用户给的完整规则：通用规则 6 条（题号只是定位标记、禁止题号前、先判断题型再判断位置、
+  v1.3.1 起并入用户给的完整规则：通用规则 6 条（题号只是定位标记、禁止题号前、先判断题型再判断位置、
   原文横线/括号/方框/表格才是答题位置、多位置按从左到右从上到下编号、无法判断输出【位置待确认】）、
   语文/数学/物理/化学/生物/历史/地理/政治 8 科细则、最终判定 4 条。
 - 行列编号（`src/pdf_layout.py::_page_grid`）：整页文本层按 y 聚成行（从上到下 1..N），行内按 x 排词（左到右 1..M）；
   每个检测到的位置带 `loc: [行,列]` 写进 `layout.json` 的 `anchors`（列表，每项 `{loc, kind, rect}`）。
-  检测的 kind：`answer_area` 答题区框 / `brackets` 括号 / `underline` 横线 / **`after_number` 题号后**
-  （题号行的列坐标，兜底位置；不再提供「题号前」）。
+  检测的 kind：`answer_area` 答题区框 / `brackets` 括号 / `underline` 横线 / **`number_before` 题号前**（题号左侧留白，兜底位置）。
 - `tools/generate_answers.py` 的 user message 里多一段「每题可用答题位置」：
-  `- p1-1 → [1,2] 括号`、`- p1-1 → [1,1] 题号后`（坐标 + 中文提示），由 `layout.json` 的 `anchors` 生成。
+  `- p1-1 → [1,2] 括号`、`- p1-1 → [1,1] 题号前`（坐标 + 中文提示），由 `layout.json` 的 `anchors` 生成。
 - `answers.py::normalize_anchor`：解析 `[4,2]` / `"4,2"` / `"第4行第2列"` / `{"row":4,"col":2}` 等写法，
   必须是本题候选坐标之一，否则记 warning 并忽略；`"位置待确认"` 原样保留；兼容旧版语义名 → 映射到对应 kind 坐标。
 - `src/compose.py`：**优先用 `answer.json` 里的坐标找 `anchors` 里对应位置**；没给/坐标无效/待确认才退回
-  「答题位置…」弹窗里设的兜底优先级（默认 答题区→括号→横线→题号后，兜底题号后，**绝不写题号前**）。
-  `after_number` 的贴法：从题号 bbox 右侧起横向排字母（结果形如「41. B」），不再有原来的题号左侧贴法。
-- 「答题位置…」弹窗：4 项改为 答题区 / 括号 / 横线 / 题号后（旧配置里的 `number_before` 自动归一到 `after_number`）。
-- 验证：合成试卷 layout 得到 `p1-1 [[1,2] brackets, [1,1] after_number]`、`p1-2 [[2,3] underline, …]`、
-  `p1-3 [[4,1] answer_area, …]`、`p1-4 [[5,1] after_number]`；mock LLM 逐题返回坐标
-  `[1,2] / [2,3] / [4,1] / [5,1]`，compose 贴出的 anchor 依次是 brackets/underline/answer_area/after_number，
-  p1-4 贴纸 x=342 ≥ 题号右边界 335.8（确实在题号后）；`"位置待确认"` 时走兜底优先级；
+  「答题位置…」弹窗里设的兜底优先级（默认 答题区→括号→横线→题号前，兜底题号前）。
+  `number_before` 的贴法：回到原先的题号左侧逻辑（右对齐到 num_left - RIGHT_GAP_PX、底对齐题号 bbox 底部，多字母左→右排），不会压到题号后面的题干文字。
+- 「答题位置…」弹窗：4 项为 答题区 / 括号 / 横线 / 题号前（旧配置里的 `after_number` 自动归一到 `number_before`）。
+- 验证：合成试卷 layout 得到 `p1-1 [[1,2] brackets, [1,1] number_before]`、`p1-2 [[2,3] underline, …]`、
+  `p1-3 [[4,1] answer_area, …]`、`p1-4 [[5,1] number_before]`；mock LLM 逐题返回坐标
+  `[1,2] / [2,3] / [4,1] / [5,1]`，compose 贴出的 anchor 依次是 brackets/underline/answer_area/number_before，
+  p1-4 贴纸贴在题号左侧（x + w ≤ num_left_px）；`"位置待确认"` 时走兜底优先级；
   `[99,99]` 记 warning 并忽略。
 
 #### 16.4.2 字形目录名统一编码（Windows 大小写冲突）

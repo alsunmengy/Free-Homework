@@ -58,7 +58,7 @@ class Sticker:
     easy_wrong: bool
     dx: int = 0          # 该字符的手动偏移量（左右：右 - 左，像素 @ 当前 DPI）
     dy: int = 0          # 该字符的手动偏移量（上下：下 - 上，像素 @ 当前 DPI）
-    anchor: str = "after_number"   # 实际用的答题位置类型
+    anchor: str = "number_before"   # 实际用的答题位置类型
 
     def as_dict(self) -> dict:
         return {
@@ -72,14 +72,14 @@ class Sticker:
         }
 
 
-DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "after_number"]
+DEFAULT_ANCHOR_PRIORITY = ["answer_area", "brackets", "underline", "number_before"]
 ANCHOR_KIND_LABELS = {
     "answer_area": "答题区",
     "brackets": "括号",
     "underline": "横线",
-    "after_number": "题号后",
+    "number_before": "题号前",
 }
-_LEGACY_KIND_ALIASES = {"number_before": "after_number"}
+_LEGACY_KIND_ALIASES = {"after_number": "number_before"}
 
 
 def normalize_anchors(box: dict) -> list[dict]:
@@ -268,15 +268,14 @@ def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_roo
             if anchor_entry is None:
                 anchor_entry = choose_anchor(box, anchor_priority)
             if anchor_entry is None:
-                anchor_entry = {"kind": "after_number", "rect": list(box["bbox"]), "loc": None}
-            anchor_kind = anchor_entry.get("kind") or "after_number"
+                anchor_entry = {"kind": "number_before", "rect": list(box["bbox"]), "loc": None}
+            anchor_kind = anchor_entry.get("kind") or "number_before"
             ax0 = ay0 = ax1 = ay1 = 0.0
-            if anchor_kind == "after_number":
-                nb = box["bbox"]
-                cy = (nb[1] + nb[3]) / 2.0 * PT2PX
-                x_start = nb[2] * PT2PX + max(2.0, h_base * 0.06)
-                page_w_px = float((layout.get("page_size") or [595.0, 842.0])[0]) * PT2PX
-                avail_w = max(24.0, page_w_px - x_start - 4.0)
+            if anchor_kind == "number_before":
+                right_px = box["num_left"] * PT2PX - RIGHT_GAP_PX
+                left_clamp = LEFT_CLAMP_PT * PT2PX
+                bottom_px = box["bbox"][3] * PT2PX - 0.05 * h_base
+                avail_w = max(8.0, right_px - left_clamp)
                 h_lim = h_base
             else:
                 ax0, ay0, ax1, ay1 = [v * PT2PX for v in anchor_entry["rect"]]
@@ -311,14 +310,17 @@ def run(layout: dict, answer_data: dict, pages_dir: str, out_dir: str, glyph_roo
                 gap = gap * f
                 tw = _total_w(prepared)
 
-            if anchor_kind == "after_number":
-                x = x_start
+            if anchor_kind == "number_before":
+                x = max(left_clamp, right_px - tw)
             else:
                 x = (ax0 + ax1) / 2.0 - tw / 2.0
                 cy = (ay0 + ay1) / 2.0
             for letter, glyph_path, scale, angle, glyph in prepared:
                 nx = x
-                y = round(cy - glyph.height / 2.0)
+                if anchor_kind == "number_before":
+                    y = round(bottom_px - glyph.height)
+                else:
+                    y = round(cy - glyph.height / 2.0)
                 off_x, off_y = glyph_offset_for(glyph_offsets, letter)
                 base_x = max(0, round(nx) + off_x)
                 y = max(0, y + off_y)

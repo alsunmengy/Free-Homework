@@ -43,7 +43,7 @@ if HERE not in sys.path:
 import backend  # noqa: E402
 import effects  # noqa: E402
 
-VERSION = "v1.3.0"
+VERSION = "v1.3.1"
 ZOOMS = [1.0, 1.25, 1.5, 1.75, 2.0]
 TOTAL_STEPS = 5
 
@@ -751,7 +751,7 @@ ANCHOR_ITEMS = [
     ("answer_area", "答题区", "试卷上标出的答题区（「答题区」等文字旁的框，或本块里的空方框）"),
     ("brackets", "括号", "题干里的空括号（ ）"),
     ("underline", "横线", "____ 或下划线的位置"),
-    ("after_number", "题号后", "题号右边（形如「41. B」，兜底；不写题号前）"),
+    ("number_before", "题号前", "题号左边（原来的位置，兜底）"),
 ]
 
 
@@ -776,7 +776,7 @@ class AnchorDialog(QDialog):
     @staticmethod
     def _norm(order) -> list:
         keys = [k for k, _, _ in ANCHOR_ITEMS]
-        alias = {"number_before": "after_number"}
+        alias = {"after_number": "number_before"}
         out = []
         if isinstance(order, list):
             for x in order:
@@ -812,7 +812,7 @@ class AnchorDialog(QDialog):
         tcol.setSpacing(px(6))
         title = QLabel("答题位置顺序")
         title.setObjectName("menutitle")
-        hint = QLabel("每道题的答题位置由模型按【行,列】坐标自己决定；这里设的是模型没给坐标、坐标无效或标「位置待确认」时的兜底顺序（兜底为题号后，不写题号前）。用 ↑ ↓ 调整顺序。")
+        hint = QLabel("每道题的答题位置由模型按【行,列】坐标自己决定；这里设的是模型没给坐标、坐标无效或标「位置待确认」时的兜底顺序（兜底为题号前）。用 ↑ ↓ 调整顺序。")
         hint.setObjectName("menuhint")
         hint.setWordWrap(True)
         tcol.addWidget(title)
