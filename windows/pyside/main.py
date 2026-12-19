@@ -43,7 +43,7 @@ if HERE not in sys.path:
 import backend  # noqa: E402
 import effects  # noqa: E402
 
-VERSION = "v1.2.0"
+VERSION = "v1.2.1"
 ZOOMS = [1.0, 1.25, 1.5, 1.75, 2.0]
 TOTAL_STEPS = 5
 
